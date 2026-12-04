@@ -34,13 +34,22 @@ export class KeyboardManager {
       tag === 'input' ||
       tag === 'textarea' ||
       tag === 'select' ||
+      tag === 'browser' ||
+      tag === 'iframe' ||
       tag.includes('textbox') ||
       tag === 'editable-text'
     ) {
       return true;
     }
-    if (el.isContentEditable || el.getAttribute?.('contenteditable') === 'true') {
+    if (
+      el.isContentEditable ||
+      el.getAttribute?.('contenteditable') === 'true' ||
+      el.closest?.('[contenteditable="true"]')
+    ) {
       return true;
+    }
+    if (el.shadowRoot?.activeElement && el.shadowRoot.activeElement !== el) {
+      return this.isEditableElement(el.shadowRoot.activeElement);
     }
     return false;
   }
@@ -124,9 +133,14 @@ export class KeyboardManager {
       return;
     }
 
-    // Do not intercept arrow/navigation keys when focus is inside left collection tree, tag selector, or item pane
+    // Do not intercept arrow/navigation/copy keys when focus is inside side panes or open XUL menus/popups
     const inSidePane = Boolean(
-      target?.closest?.('#zotero-collections-tree, #zotero-tag-selector, #zotero-item-pane')
+      target?.closest?.(
+        '#zotero-collections-tree, #zotero-tag-selector, #zotero-item-pane, #zotero-context-pane, menupopup, panel, menu'
+      ) ||
+        doc?.activeElement?.closest?.(
+          '#zotero-collections-tree, #zotero-tag-selector, #zotero-item-pane, #zotero-context-pane, menupopup, panel, menu'
+        )
     );
 
     const selectionModel = this.context.selectionModel;
@@ -185,10 +199,12 @@ export class KeyboardManager {
     }
 
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c') {
-      const sel = this.context.container?.ownerDocument?.defaultView?.getSelection?.();
-      if (!sel || sel.isCollapsed) {
-        if (hasSelectionOrFocus) {
-          this.handleGridKeyDown(e);
+      if (!inSidePane) {
+        const sel = this.context.container?.ownerDocument?.defaultView?.getSelection?.();
+        if (!sel || sel.isCollapsed) {
+          if (hasSelectionOrFocus) {
+            this.handleGridKeyDown(e);
+          }
         }
       }
       return;

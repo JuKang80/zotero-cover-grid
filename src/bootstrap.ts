@@ -1,6 +1,6 @@
 import { injectCoverGridUI, cleanupCoverGridUI, ensureMainWindowStability } from './ui/index';
 import { thumbnailCacheManager } from './services/cache-manager';
-import { setAddonRootURI } from './services/pdf-thumbnail-service';
+import { setAddonRootURI, clearPdfSessionPool } from './services/pdf-thumbnail-service';
 
 declare const Cc: any;
 declare const Ci: any;
@@ -8,6 +8,8 @@ declare const Services: any;
 declare const Zotero: any;
 
 let windowListener: any = null;
+let prefObserver: any = null;
+let isShutDown = false;
 const PREF_PANE_ID = 'zotero-cover-grid-preferences-pane';
 let origGetContents: ((url: string) => string) | null = null;
 
@@ -113,6 +115,7 @@ function isZoteroMainWindow(win: any): boolean {
 }
 
 async function initWindow(win: any) {
+  if (isShutDown) return;
   if (!isZoteroMainWindow(win)) {
     // If location is not yet resolved (e.g. about:blank at window creation), hook load events
     if (win?.addEventListener && (win.location?.href === 'about:blank' || !win.location?.href)) {
@@ -222,52 +225,71 @@ function destroyWindow(win: any) {
   initializingWindows.delete(win);
 }
 
-/**
- * Automatically check for updates via Zotero's AddonManager and updates.json
- */
-function checkForPluginUpdates(pluginID: string) {
-  if (typeof Services !== 'undefined' && Services.prefs?.getBoolPref) {
-    try {
-      if (Services.prefs.getBoolPref('extensions.update.autoUpdateDefault', true) === false) {
-        return;
-      }
-    } catch {
-      // Proceed if preference key is unset
+function getOpenMainWindows(): any[] {
+  const wins = new Set<any>();
+  if (typeof Zotero !== 'undefined' && typeof Zotero.getMainWindows === 'function') {
+    for (const w of Zotero.getMainWindows()) {
+      if (w) wins.add(w);
     }
   }
-  if (typeof (globalThis as any).ChromeUtils !== 'undefined') {
+  if (typeof Services !== 'undefined' && Services.wm) {
     try {
-      const { AddonManager } = (globalThis as any).ChromeUtils.importESModule(
-        'resource://gre/modules/AddonManager.sys.mjs'
-      );
-      AddonManager.getAddonByID(pluginID).then((addon: any) => {
-        if (addon && typeof addon.findUpdates === 'function') {
-          addon.findUpdates(
-            {
-              onUpdateAvailable: (_addonObj: any, install: any) => {
-                if (typeof Zotero !== 'undefined') {
-                  Zotero.debug(`[CoverGrid] Auto-update found: ${install.version}. Installing in background...`);
-                }
-                install.install();
-              },
-              onUpdateFinished: () => {}
-            },
-            AddonManager.UPDATE_WHEN_USER_REQUESTED
-          );
+      const enumerator = Services.wm.getEnumerator('navigator:browser');
+      while (enumerator.hasMoreElements()) {
+        const w = enumerator.getNext();
+        if (w) wins.add(w);
+      }
+    } catch {}
+  }
+  return Array.from(wins);
+}
+
+function registerPrefObserver() {
+  if (prefObserver || typeof Services === 'undefined' || !Services.prefs?.addObserver) return;
+  prefObserver = {
+    observe(_subject: any, _topic: string, data: string) {
+      if (isShutDown) return;
+      const prefName = String(data || '');
+      for (const win of getOpenMainWindows()) {
+        const instance = win.__zoteroCoverGridInstance;
+        if (!instance) continue;
+        if (prefName.endsWith('.cardWidth')) {
+          try {
+            const z = win.Zotero || (typeof Zotero !== 'undefined' ? Zotero : null);
+            const raw = z?.Prefs?.get?.('extensions.zotero.covergrid.cardWidth', true);
+            const width = Number(raw);
+            if (Number.isFinite(width) && width > 0) {
+              const clamped = Math.min(340, Math.max(140, Math.round(width)));
+              instance.gridElement?.style?.setProperty?.('--card-width', `${clamped}px`);
+              const slider = win.document?.getElementById?.('zotero-cover-grid-zoom-slider') as HTMLInputElement | null;
+              if (slider && slider.value !== String(clamped)) {
+                slider.value = String(clamped);
+              }
+            }
+          } catch {}
+        } else if (prefName.endsWith('.splashDetect') || prefName.endsWith('.showTagBand') || prefName.endsWith('.showBadge')) {
+          try {
+            instance.controller?.reloadCurrentCollection?.();
+          } catch {}
         }
-      }).catch(() => {});
-    } catch {
-      // Ignore
+      }
     }
+  };
+  try {
+    Services.prefs.addObserver('extensions.zotero.covergrid.', prefObserver, false);
+  } catch {
+    prefObserver = null;
   }
 }
 
 export function startup({ id, version, rootURI }: any, reason: number) {
+  isShutDown = false;
   const pluginID = id || 'zotero-cover-grid@antigravity.user';
   setAddonRootURI(rootURI);
 
-  // 1. Initialize default preferences on root default branch
+  // 1. Initialize default preferences on root default branch & observe live changes
   setDefaultPreferences();
+  registerPrefObserver();
 
   // 2. Safeguard synchronous file reading for preference pane
   patchFileGetContentsIfNeeded();
@@ -332,17 +354,71 @@ export function startup({ id, version, rootURI }: any, reason: number) {
           // Ignore
         }
       },
-      onCloseWindow() {},
+      onCloseWindow(xulWin: any) {
+        try {
+          const domWin = xulWin.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindow);
+          if (domWin) {
+            destroyWindow(domWin);
+          }
+        } catch {
+          // Ignore
+        }
+      },
       onWindowTitleChange() {}
     };
     Services.wm.addListener(windowListener);
   }
+}
 
-  // 5. Automatically check for updates via Zotero's AddonManager and updates.json
-  checkForPluginUpdates(pluginID);
+function checkForPluginUpdates(pluginID: string) {
+  if (typeof Services !== 'undefined' && Services.prefs?.getBoolPref) {
+    try {
+      if (
+        Services.prefs.getBoolPref('extensions.update.enabled', true) === false ||
+        Services.prefs.getBoolPref('extensions.update.autoUpdateDefault', true) === false
+      ) {
+        return;
+      }
+    } catch {
+      // Proceed if preference keys are unset
+    }
+  }
+  if (typeof (globalThis as any).ChromeUtils !== 'undefined') {
+    try {
+      const { AddonManager } = (globalThis as any).ChromeUtils.importESModule(
+        'resource://gre/modules/AddonManager.sys.mjs'
+      );
+      AddonManager.getAddonByID(pluginID).then((addon: any) => {
+        if (
+          !addon ||
+          typeof addon.findUpdates !== 'function' ||
+          (AddonManager.AUTOUPDATE_DISABLE !== undefined &&
+            addon.applyBackgroundUpdates === AddonManager.AUTOUPDATE_DISABLE)
+        ) {
+          return;
+        }
+        addon.findUpdates(
+          {
+            onUpdateAvailable: (_addonObj: any, install: any) => {
+              if (isShutDown) return;
+              if (typeof Zotero !== 'undefined') {
+                Zotero.debug(`[CoverGrid] Auto-update found: ${install.version}. Installing in background...`);
+              }
+              install.install();
+            },
+            onUpdateFinished: () => {}
+          },
+          AddonManager.UPDATE_WHEN_PERIODIC_UPDATE ?? AddonManager.UPDATE_WHEN_USER_REQUESTED
+        );
+      }).catch(() => {});
+    } catch {
+      // Ignore
+    }
+  }
 }
 
 export function onMainWindowLoad({ window }: any) {
+  isShutDown = false;
   if (window) {
     return initWindow(window);
   }
@@ -355,9 +431,19 @@ export function onMainWindowUnload({ window }: any) {
 }
 
 export function shutdown(data: any, reason: number) {
+  isShutDown = true;
   setAddonRootURI('');
-  // 1. Revoke in-memory blob URLs
+
+  if (prefObserver && typeof Services !== 'undefined' && Services.prefs?.removeObserver) {
+    try {
+      Services.prefs.removeObserver('extensions.zotero.covergrid.', prefObserver);
+    } catch {}
+    prefObserver = null;
+  }
+
+  // 1. Revoke in-memory blob URLs and close shared PDF session pool
   thumbnailCacheManager.clearMemoryCache();
+  void clearPdfSessionPool();
 
   // 2. Unregister Preference Pane
   if (typeof Zotero !== 'undefined' && Zotero.PreferencePanes?.unregister) {
@@ -399,4 +485,6 @@ export function shutdown(data: any, reason: number) {
 }
 
 export function install() {}
-export function uninstall() {}
+export function uninstall() {
+  void thumbnailCacheManager.clearCache();
+}

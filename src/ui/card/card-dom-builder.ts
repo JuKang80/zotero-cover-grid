@@ -1,5 +1,6 @@
 import { PaperCardData, ReadStatus } from '../../types';
 import { renderRichText, richTextToPlainText } from '../../utils/rich-text';
+import { thumbnailCacheManager } from '../../services/cache-manager';
 
 export function cycleReadStatus(current: ReadStatus): ReadStatus {
   switch (current) {
@@ -205,6 +206,7 @@ export function buildPaperCardDOM(
   imgEl.addEventListener('error', () => {
     coverWrapper.classList.remove('is-loading');
     imgEl.classList.remove('is-loaded');
+    imgEl.removeAttribute('src');
     imgEl.style.display = 'none';
     bookCoverEl.style.display = 'flex';
   });
@@ -215,7 +217,7 @@ export function buildPaperCardDOM(
     bookCoverEl.style.display = 'none';
   });
 
-  if (card.coverThumbnailUrl) {
+  if (card.coverThumbnailUrl && thumbnailCacheManager.isCachedCoverUrlLive(card.coverThumbnailUrl)) {
     coverWrapper.classList.add('is-loading');
     imgEl.src = card.coverThumbnailUrl;
   } else {

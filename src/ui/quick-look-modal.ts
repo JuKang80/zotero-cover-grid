@@ -12,7 +12,11 @@ export interface QuickLookOpenParams {
   initialPage: number;
   totalPages: number;
   pageOffset?: number;
-  onRenderPage: (card: PaperCardData, page: number) => Promise<QuickLookRenderResult | null>;
+  onRenderPage: (
+    card: PaperCardData,
+    page: number,
+    signal?: AbortSignal
+  ) => Promise<QuickLookRenderResult | null>;
   onPageChange?: (card: PaperCardData, page: number) => void;
   onOpenInTab?: (card: PaperCardData, actualPageNumber: number) => void;
   onClose?: () => void;
@@ -56,6 +60,7 @@ export class QuickLookModal {
   private dragOriginPanX = 0;
   private dragOriginPanY = 0;
   private renderSeq = 0;
+  private renderAbortController: AbortController | null = null;
   private activeObjectUrl: string | null = null;
   private previouslyFocusedEl: HTMLElement | null = null;
   private isDestroyed = false;
@@ -467,10 +472,20 @@ export class QuickLookModal {
     }
   }
 
-  private setLoading(loading: boolean): void {
+  private setLoading(loading: boolean, message = 'Loading page...'): void {
     if (!this.spinnerEl) return;
+    this.spinnerEl.textContent = message;
     this.spinnerEl.hidden = !loading;
     this.spinnerEl.style.display = loading ? 'flex' : 'none';
+  }
+
+  private abortPendingRender(): void {
+    if (this.renderAbortController) {
+      try {
+        this.renderAbortController.abort();
+      } catch {}
+      this.renderAbortController = null;
+    }
   }
 
   private revokeActiveObjectUrl(): void {
@@ -486,12 +501,20 @@ export class QuickLookModal {
     const params = this.activeParams;
     if (!params) return;
 
+    this.abortPendingRender();
+    const AbortCtrl =
+      this.win?.AbortController ||
+      (typeof AbortController !== 'undefined' ? AbortController : null);
+    const ctrl = AbortCtrl ? new AbortCtrl() : null;
+    this.renderAbortController = ctrl;
+
     const seq = ++this.renderSeq;
     const targetPage = this.currentPage;
     this.setLoading(true);
 
+    let failed = false;
     try {
-      const res = await params.onRenderPage(params.card, targetPage);
+      const res = await params.onRenderPage(params.card, targetPage, ctrl?.signal);
       if (seq !== this.renderSeq || !this.isOpen()) {
         if (res?.url && res.url !== this.activeObjectUrl && typeof URL?.revokeObjectURL === 'function') {
           try {
@@ -522,10 +545,23 @@ export class QuickLookModal {
           } catch {}
         }
         this.updateNavigationUI();
+      } else {
+        failed = true;
+      }
+    } catch {
+      if (seq === this.renderSeq && this.isOpen()) {
+        failed = true;
       }
     } finally {
       if (seq === this.renderSeq) {
-        this.setLoading(false);
+        if (this.renderAbortController === ctrl) {
+          this.renderAbortController = null;
+        }
+        if (failed) {
+          this.setLoading(true, 'Unable to render page');
+        } else {
+          this.setLoading(false);
+        }
       }
     }
   }
@@ -622,6 +658,7 @@ export class QuickLookModal {
   public close(): void {
     if (!this.rootEl) return;
     this.renderSeq++;
+    this.abortPendingRender();
     this.isDragging = false;
     this.stageEl?.classList.remove('is-dragging', 'is-zoomed');
     this.rootEl.hidden = true;

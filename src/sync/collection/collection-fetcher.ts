@@ -44,11 +44,11 @@ export async function getCollectionItemsRecursively(col: any, z?: any): Promise<
       }
     } catch {}
 
-    // Direct DB query via collectionItems table (100% native SQLite truth)
+    // Direct DB query via collectionItems table (100% native SQLite truth, excluding soft-deleted/trashed items)
     if (targetCol?.id != null && typeof z?.DB?.columnQueryAsync === 'function') {
       try {
         const dbIds = await z.DB.columnQueryAsync(
-          'SELECT itemID FROM collectionItems WHERE collectionID = ?',
+          'SELECT itemID FROM collectionItems WHERE collectionID = ? AND itemID NOT IN (SELECT itemID FROM deletedItems)',
           [Number(targetCol.id)]
         );
         if (Array.isArray(dbIds)) {
@@ -380,66 +380,6 @@ export class CollectionFetcher {
             } catch {}
           }
 
-          // Supplement with ZoteroPane.getUnfilteredItems() when available (100% native parity)
-          if (typeof zp?.getUnfilteredItems === 'function') {
-            try {
-              let unfiltItems = zp.getUnfilteredItems();
-              if (unfiltItems instanceof Promise) unfiltItems = await unfiltItems;
-              if (Array.isArray(unfiltItems)) {
-                for (const ui of unfiltItems) {
-                  if (typeof ui === 'object' && ui !== null) {
-                    const uid = ui.id || ui.ref?.id || ui.itemID;
-                    if (uid != null && !isNaN(Number(uid))) allColItemIDs.add(Number(uid));
-                    allColObjects.push(ui);
-                  } else if (ui != null && typeof ui !== 'boolean' && !isNaN(Number(ui))) {
-                    allColItemIDs.add(Number(ui));
-                  }
-                }
-              }
-            } catch {}
-          }
-
-          // Supplement with active itemsView items when itemsView is currently bound to this collection
-          try {
-            const iv = zp?.itemsView;
-            if (iv) {
-              if (typeof iv.getSortedItems === 'function') {
-                const sorted = iv.getSortedItems();
-                if (Array.isArray(sorted) && sorted.length > 0) {
-                  for (const it of sorted) {
-                    if (it && typeof it === 'object') {
-                      allColObjects.push(it);
-                      const id = it.id || it.ref?.id || it.itemID;
-                      if (id) allColItemIDs.add(Number(id));
-                    }
-                  }
-                }
-              }
-              if (Array.isArray(iv.rowProvider?.items)) {
-                for (const it of iv.rowProvider.items) {
-                  if (it && typeof it === 'object') {
-                    allColObjects.push(it);
-                    const id = it.id || it.ref?.id || it.itemID;
-                    if (id) allColItemIDs.add(Number(id));
-                  }
-                }
-              }
-              if (typeof iv.rowCount === 'number' && typeof iv.getRow === 'function') {
-                for (let i = 0; i < iv.rowCount; i++) {
-                  const row = iv.getRow(i);
-                  if (row && (row.level == null || row.level === 0)) {
-                    const refObj = row.ref || row;
-                    if (refObj && typeof refObj === 'object') {
-                      allColObjects.push(refObj);
-                      const id = refObj.id || row.id || row.itemID;
-                      if (id) allColItemIDs.add(Number(id));
-                    }
-                  }
-                }
-              }
-            }
-          } catch {}
-
           // Fallback: Zotero.Search with 'collectionID' or 'collection' condition
           if (collected.ids.length === 0 && collected.items.length === 0 && z?.Search && col.id != null) {
             try {
@@ -496,13 +436,14 @@ export class CollectionFetcher {
       }
 
       // Step B: Priority 2 - Special treeRow handling (Search, Trash, Unfiled, Duplicates, Virtual rows)
+      const isTrashView = Boolean(treeRow && (treeRow.isTrash?.() || treeRow.type === 'trash'));
       if ((rawItems == null || rawItems.length === 0) && !collectionChecked && treeRow) {
-        // 1. treeRow.getItems() (e.g. Recently Read)
+        // 1. treeRow.getItems() (e.g. Recently Read, My Publications, Feeds, empty Trash/Unfiled)
         if (typeof treeRow.getItems === 'function') {
           try {
             let rowItems = treeRow.getItems(true);
             if (rowItems instanceof Promise) rowItems = await rowItems;
-            if (Array.isArray(rowItems) && rowItems.length > 0) {
+            if (Array.isArray(rowItems)) {
               collectionChecked = true;
               rawItems = rowItems;
             }
@@ -510,7 +451,7 @@ export class CollectionFetcher {
         }
 
         // 2. treeRow is a saved search or special search
-        if ((rawItems == null || rawItems.length === 0) && (treeRow.isSearch?.() || treeRow.type === 'search' || treeRow.type === 'saved-search')) {
+        if (!collectionChecked && (treeRow.isSearch?.() || treeRow.type === 'search' || treeRow.type === 'saved-search')) {
           try {
             const searchObj = treeRow.getSearchObject?.() || treeRow.ref || zp?.getSelectedSavedSearch?.();
             if (searchObj && typeof searchObj.search === 'function') {
@@ -523,13 +464,19 @@ export class CollectionFetcher {
           } catch {}
         }
 
-        // 3. treeRow is Trash
-        if ((rawItems == null || rawItems.length === 0) && (treeRow.isTrash?.() || treeRow.type === 'trash')) {
+        // 3. treeRow is Trash (only deleted items — never dump active library!)
+        if (!collectionChecked && isTrashView) {
           try {
             const libraryID = zp?.getSelectedLibraryID?.() || z?.Libraries?.userLibraryID;
-            if (z?.Items?.getAll) {
+            if (typeof z?.Items?.getDeleted === 'function') {
               collectionChecked = true;
-              rawItems = await z.Items.getAll(libraryID, true, true);
+              rawItems = await z.Items.getDeleted(libraryID);
+            } else if (z?.Items?.getAll) {
+              collectionChecked = true;
+              const allWithDeleted = await z.Items.getAll(libraryID, true, true);
+              rawItems = Array.isArray(allWithDeleted)
+                ? allWithDeleted.filter((it: any) => it?.deleted === true)
+                : [];
             }
           } catch {}
         }
@@ -774,8 +721,23 @@ export class CollectionFetcher {
     }
 
     // Filter to valid displayable paper items, standalone notes, and standalone attachments
+    const isTrashRowActive = Boolean(
+      (() => {
+        try {
+          const rows = zp?.getCollectionTreeRows?.() || (zp?.getCollectionTreeRow ? [zp.getCollectionTreeRow()] : []);
+          const r = Array.isArray(rows) ? rows[0] : null;
+          return r && (r.isTrash?.() || r.type === 'trash');
+        } catch {
+          return false;
+        }
+      })()
+    );
     const validItems = candidateItems.filter((it: any) => {
       if (!it) return false;
+
+      // Exclude soft-deleted (trashed) items everywhere except inside Trash view
+      if (!isTrashRowActive && it.deleted === true) return false;
+      if (isTrashRowActive && it.deleted === false) return false;
 
       // Annotations are never standalone paper cards
       if (typeof it.isAnnotation === 'function' && it.isAnnotation()) return false;

@@ -258,8 +258,11 @@ function createPdfDocumentHelper(baseDoc: any) {
       isEvalSupported: false,
       isOffscreenCanvasSupported: false,
       CanvasFactory: SafeCanvasFactory,
-      onPassword: (updatePassword: (pw: string) => void) => {
-        updatePassword('');
+      onPassword: (updatePassword: (pw: string) => void, reason?: number) => {
+        // Only try empty password once on NEED_PASSWORD (1); reject on INCORRECT_PASSWORD (2) to avoid infinite loop
+        if (reason === 1) {
+          updatePassword('');
+        }
       }
     };
     if (safeOwnerDocument) {
@@ -303,13 +306,14 @@ async function renderPdfPageToCanvas(
 interface PdfSessionEntry {
   pdfPath: string;
   pdfjs: any;
-  bytes: Uint8Array;
   pdfDoc: any;
   loadingTask: any;
   pageOffset: number;
   totalPages: number;
   lastUsed: number;
   disableFontFace: boolean;
+  activeCount: number;
+  pendingDestroy?: boolean;
   timer?: any;
   reopenPromise?: Promise<PdfSessionEntry>;
 }
@@ -348,10 +352,28 @@ class PdfSessionPool {
     }
   }
 
+  public beginRender(entry: PdfSessionEntry): void {
+    entry.activeCount++;
+    entry.lastUsed = Date.now();
+  }
+
+  public endRender(entry: PdfSessionEntry): void {
+    entry.activeCount = Math.max(0, entry.activeCount - 1);
+    entry.lastUsed = Date.now();
+    if (entry.pendingDestroy && entry.activeCount === 0) {
+      entry.pendingDestroy = false;
+      void this.destroyEntry(entry);
+    }
+  }
+
   public async evict(pdfPath: string): Promise<void> {
     const entry = this.sessions.get(pdfPath);
     if (!entry) return;
     this.sessions.delete(pdfPath);
+    if (entry.activeCount > 0) {
+      entry.pendingDestroy = true;
+      return;
+    }
     await this.destroyEntry(entry);
   }
 
@@ -360,9 +382,17 @@ class PdfSessionPool {
       let oldestKey: string | null = null;
       let oldestTs = Infinity;
       for (const [k, v] of this.sessions.entries()) {
-        if (v.lastUsed < oldestTs) {
+        if (v.activeCount === 0 && v.lastUsed < oldestTs) {
           oldestTs = v.lastUsed;
           oldestKey = k;
+        }
+      }
+      if (!oldestKey) {
+        for (const [k, v] of this.sessions.entries()) {
+          if (v.lastUsed < oldestTs) {
+            oldestTs = v.lastUsed;
+            oldestKey = k;
+          }
         }
       }
       if (!oldestKey) break;
@@ -405,7 +435,7 @@ class PdfSessionPool {
       const buildDocOptions = createPdfDocumentHelper(baseDoc);
 
       let disableFontFace = false;
-      let loadingTask = pdfjs.getDocument(buildDocOptions(bytes, false));
+      let loadingTask = pdfjs.getDocument(buildDocOptions(bytes, false, true));
       let pdfDoc: any;
       try {
         pdfDoc = await loadingTask.promise;
@@ -417,7 +447,11 @@ class PdfSessionPool {
           await loadingTask?.destroy?.();
         } catch {}
         disableFontFace = true;
-        loadingTask = pdfjs.getDocument(buildDocOptions(bytes, true));
+        const retryBytes = bytes.byteLength > 0 ? bytes : (await readPdfBytes(pdfPath)).bytes;
+        if (!retryBytes || retryBytes.byteLength === 0) {
+          throw firstDocErr;
+        }
+        loadingTask = pdfjs.getDocument(buildDocOptions(retryBytes, true, true));
         pdfDoc = await loadingTask.promise;
       }
       if (!pdfDoc || pdfDoc.numPages < 1) {
@@ -470,13 +504,13 @@ class PdfSessionPool {
       const entry: PdfSessionEntry = {
         pdfPath,
         pdfjs,
-        bytes,
         pdfDoc,
         loadingTask,
         pageOffset,
         totalPages,
         lastUsed: Date.now(),
-        disableFontFace
+        disableFontFace,
+        activeCount: 0
       };
       this.sessions.set(pdfPath, entry);
       this.scheduleEviction(entry);
@@ -504,8 +538,14 @@ class PdfSessionPool {
           (typeof document !== 'undefined' ? document : null);
         const buildDocOptions = createPdfDocumentHelper(baseDoc);
 
-        await this.destroyEntry(entry);
-        const loadingTask = entry.pdfjs.getDocument(buildDocOptions(entry.bytes, true));
+        const { bytes, errorReason } = await readPdfBytes(entry.pdfPath);
+        if (!bytes) {
+          throw new Error(errorReason || 'Invalid PDF');
+        }
+
+        const prevDoc = entry.pdfDoc;
+        const prevTask = entry.loadingTask;
+        const loadingTask = entry.pdfjs.getDocument(buildDocOptions(bytes, true, true));
         const pdfDoc = await loadingTask.promise;
 
         if (gen !== this.clearGeneration || this.sessions.get(entry.pdfPath) !== entry) {
@@ -521,6 +561,14 @@ class PdfSessionPool {
         entry.disableFontFace = true;
         entry.lastUsed = Date.now();
         this.scheduleEviction(entry);
+
+        // Destroy old doc only if no sibling render is currently using it
+        if (entry.activeCount <= 1) {
+          try {
+            await prevDoc?.destroy?.();
+            await prevTask?.destroy?.();
+          } catch {}
+        }
         return entry;
       } catch (err) {
         if (this.sessions.get(entry.pdfPath) === entry) {
@@ -540,7 +588,11 @@ class PdfSessionPool {
     const entries = Array.from(this.sessions.values());
     this.sessions.clear();
     for (const entry of entries) {
-      await this.destroyEntry(entry);
+      if (entry.activeCount > 0) {
+        entry.pendingDestroy = true;
+      } else {
+        await this.destroyEntry(entry);
+      }
     }
   }
 }
@@ -584,8 +636,10 @@ export async function renderPdfPage(
   const maxScale = options.maxScale ?? 2.0;
   const cardData = options.cardData ?? {};
 
+  let session: PdfSessionEntry | null = null;
   try {
-    let session = await pdfSessionPool.acquire(pdfPath);
+    session = await pdfSessionPool.acquire(pdfPath);
+    pdfSessionPool.beginRender(session);
     const clampedLogical = Math.min(session.totalPages, Math.max(1, Math.floor(logicalPage || 1)));
     const actualPageNumber = Math.min(session.pdfDoc.numPages, clampedLogical + session.pageOffset);
 
@@ -622,6 +676,10 @@ export async function renderPdfPage(
       totalPages: 0,
       actualPageNumber: 1
     };
+  } finally {
+    if (session) {
+      pdfSessionPool.endRender(session);
+    }
   }
 }
 

@@ -1,4 +1,5 @@
 import { PaperCardData, ReadStatus } from '../types';
+import { thumbnailCacheManager } from '../services/cache-manager';
 import { richTextToPlainText } from '../utils/rich-text';
 import {
   createPaperCardElement,
@@ -47,7 +48,18 @@ export class VirtualGridScroller {
 
   private boundKeyDown = (e: KeyboardEvent) => this.handleKeyDown(e);
   private boundDocKeyDown = (e: KeyboardEvent) => this.handleDocumentKeyDown(e);
-  private boundViewportScroll = () => this.recordCurrentScrollAnchor();
+  private scrollAnchorRafId: number | null = null;
+  private boundViewportScroll = () => {
+    if (typeof requestAnimationFrame !== 'function') {
+      this.recordCurrentScrollAnchor();
+      return;
+    }
+    if (this.scrollAnchorRafId !== null) return;
+    this.scrollAnchorRafId = requestAnimationFrame(() => {
+      this.scrollAnchorRafId = null;
+      this.recordCurrentScrollAnchor();
+    });
+  };
   private resizeObserver: ResizeObserver | null = null;
   private visibilityObserver: IntersectionObserver | null = null;
   private lastViewportWidth = 0;
@@ -310,6 +322,10 @@ export class VirtualGridScroller {
     const HTML_NS = 'http://www.w3.org/1999/xhtml';
     if (this.items.length === 0) {
       this.selectionModel.reconcileAfterMutation(this.items, this.cardMap);
+      if (this.viewport) {
+        this.viewport.scrollTop = 0;
+      }
+      this.lastAnchorId = null;
       if (!this.container.querySelector('.grid-empty-placeholder')) {
         const emptyEl = doc.createElementNS(HTML_NS, 'div');
         emptyEl.className = 'grid-empty-placeholder';
@@ -346,7 +362,11 @@ export class VirtualGridScroller {
         updatePaperCardBadge(cardEl, card.readStatus);
         updatePaperCardColorTags(cardEl, card.colorTags);
         const activePreviewPage = Number(cardEl.dataset?.previewPage || '1');
-        if (card.coverThumbnailUrl && activePreviewPage <= 1) {
+        if (
+          card.coverThumbnailUrl &&
+          activePreviewPage <= 1 &&
+          thumbnailCacheManager.isCachedCoverUrlLive(card.coverThumbnailUrl)
+        ) {
           updatePaperCardThumbnail(cardEl, card.coverThumbnailUrl);
         }
       }
@@ -398,7 +418,15 @@ export class VirtualGridScroller {
       return;
     }
 
-    this.scrollAnchorTracker.restoreAnchor(anchor, oldAnchorOffset, this.cardMap, this.viewport);
+    if (anchor && !this.cardMap.has(anchor.id)) {
+      // Switched to a different collection: reset scroll position to top
+      if (this.viewport) {
+        this.viewport.scrollTop = 0;
+      }
+      this.lastAnchorId = null;
+    } else {
+      this.scrollAnchorTracker.restoreAnchor(anchor, oldAnchorOffset, this.cardMap, this.viewport);
+    }
     this.recordCurrentScrollAnchor();
   }
 
@@ -547,6 +575,10 @@ export class VirtualGridScroller {
   }
 
   public destroy() {
+    if (this.scrollAnchorRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.scrollAnchorRafId);
+      this.scrollAnchorRafId = null;
+    }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.visibilityObserver?.disconnect();

@@ -161,8 +161,9 @@ export function openCoverGridTab(win: any) {
     const z = win.Zotero || (typeof Zotero !== 'undefined' ? Zotero : null);
     if (z?.Prefs?.get) {
       const prefVal = z.Prefs.get('extensions.zotero.covergrid.cardWidth', true);
-      if (typeof prefVal === 'number' && !isNaN(prefVal)) {
-        initialCardWidth = Math.min(340, Math.max(140, prefVal));
+      const numericPref = Number(prefVal);
+      if (Number.isFinite(numericPref) && numericPref > 0) {
+        initialCardWidth = Math.min(340, Math.max(140, numericPref));
       }
     }
   } catch {

@@ -9,6 +9,8 @@ export class FilterEngine {
   private currentSearchQuery = '';
   private selectedFilterTags = new Set<string>();
   private searchBoxCleanup: (() => void) | null = null;
+  private boundSearchInputEl: any = null;
+  private boundSearchBoxEl: any = null;
   private tagSelectorCleanup: (() => void) | null = null;
   private isDestroyed = false;
 
@@ -90,6 +92,19 @@ export class FilterEngine {
     }, 150);
   }
 
+  public syncSearchBoxValue(): void {
+    try {
+      const el = this.boundSearchInputEl || this.boundSearchBoxEl;
+      if (!el) return;
+      const raw =
+        (this.boundSearchInputEl && 'value' in this.boundSearchInputEl
+          ? this.boundSearchInputEl.value
+          : this.boundSearchBoxEl?.value) ?? '';
+      const trimmed = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+      this.currentSearchQuery = trimmed;
+    } catch {}
+  }
+
   public filterItems(allItems: PaperCardData[]): PaperCardData[] {
     const q = this.currentSearchQuery;
     const activeTags = this.getActiveFilterTags();
@@ -105,6 +120,9 @@ export class FilterEngine {
           richTextToSearchableText(it.title).includes(q) ||
           it.authorText.toLowerCase().includes(q) ||
           it.citationText.toLowerCase().includes(q) ||
+          (it.publicationTitle && it.publicationTitle.toLowerCase().includes(q)) ||
+          (it.year && String(it.year).toLowerCase().includes(q)) ||
+          (Array.isArray(it.tags) && it.tags.some((t) => t.toLowerCase().includes(q))) ||
           (it.notePreview && it.notePreview.toLowerCase().includes(q));
         if (!matchesQuery) return false;
       }
@@ -138,17 +156,22 @@ export class FilterEngine {
       doc.getElementById('zotero-tb-search-textbox')?.inputField ||
       searchBox;
 
-    // Sync any pre-existing search query when binding
-    try {
-      const initialVal = (inputEl && 'value' in inputEl ? inputEl.value : searchBox?.value) || '';
-      if (typeof initialVal === 'string' && initialVal.trim()) {
-        this.currentSearchQuery = initialVal.trim().toLowerCase();
-      }
-    } catch {}
+    this.boundSearchBoxEl = searchBox;
+    this.boundSearchInputEl = inputEl;
 
-    const handleInput = (e: any) => {
-      const query = (e.target as HTMLInputElement).value || '';
-      this.handleSearchInput(query);
+    // Sync any pre-existing search query when binding
+    this.syncSearchBoxValue();
+
+    const readSearchValue = (): string => {
+      const val =
+        (inputEl && 'value' in inputEl ? inputEl.value : undefined) ??
+        (searchBox && 'value' in searchBox ? searchBox.value : undefined) ??
+        '';
+      return typeof val === 'string' ? val : '';
+    };
+
+    const handleInput = () => {
+      this.handleSearchInput(readSearchValue());
     };
 
     const handleKey = (e: any) => {
@@ -160,21 +183,27 @@ export class FilterEngine {
     };
 
     inputEl.addEventListener('input', handleInput);
+    inputEl.addEventListener('search', handleInput);
     inputEl.addEventListener('keydown', handleKey);
     if (searchBox !== inputEl) {
       searchBox.addEventListener('command', handleInput);
       searchBox.addEventListener('input', handleInput);
+      searchBox.addEventListener('search', handleInput);
       searchBox.addEventListener('keydown', handleKey);
     }
 
     this.searchBoxCleanup = () => {
       inputEl.removeEventListener('input', handleInput);
+      inputEl.removeEventListener('search', handleInput);
       inputEl.removeEventListener('keydown', handleKey);
       if (searchBox !== inputEl) {
         searchBox.removeEventListener('command', handleInput);
         searchBox.removeEventListener('input', handleInput);
+        searchBox.removeEventListener('search', handleInput);
         searchBox.removeEventListener('keydown', handleKey);
       }
+      this.boundSearchBoxEl = null;
+      this.boundSearchInputEl = null;
     };
   }
 

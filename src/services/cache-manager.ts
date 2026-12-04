@@ -28,7 +28,9 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   private pendingRenders = new Map<string, Promise<string>>();
   private pendingPageRenders = new Map<string, Promise<PdfPageRenderResult>>();
   private pageCountMap = new Map<string, { totalPages: number; pageOffset: number }>();
-  private revokedUrls = new Set<string>();
+  private refreshGen = new Map<string, number>();
+  private managedUrls = new Set<string>();
+  private liveUrls = new Set<string>();
   private maxConcurrency = 3;
   private currentActive = 0;
   private taskQueue: Array<{
@@ -40,27 +42,35 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   constructor() {}
 
   public getCacheDirectory(): string {
-    let profile = '/tmp/zotero';
+    let profile = '';
     if (typeof Zotero !== 'undefined' && Zotero.Profile?.dir) {
       profile = Zotero.Profile.dir;
     } else if (typeof PathUtils !== 'undefined' && (PathUtils as any).profileDir) {
       profile = (PathUtils as any).profileDir;
+    } else if (typeof PathUtils !== 'undefined' && (PathUtils as any).tempDir) {
+      profile = (PathUtils as any).tempDir;
+    } else {
+      profile = '/tmp/zotero';
     }
-    return typeof PathUtils !== 'undefined' && typeof PathUtils.join === 'function'
-      ? PathUtils.join(profile, 'cache', 'covergrid')
-      : `${profile}/cache/covergrid`;
+    try {
+      return typeof PathUtils !== 'undefined' && typeof PathUtils.join === 'function'
+        ? PathUtils.join(profile, 'cache', 'covergrid')
+        : `${profile}/cache/covergrid`;
+    } catch {
+      return `${profile}/cache/covergrid`;
+    }
   }
 
-  private async ensureCacheDirectory(): Promise<string> {
-    const dir = this.getCacheDirectory();
+  private async ensureCacheDirectory(): Promise<string | null> {
     try {
+      const dir = this.getCacheDirectory();
       if (typeof IOUtils !== 'undefined') {
         await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
       }
+      return dir;
     } catch {
-      // Ignore directory creation failure if already exists
+      return null;
     }
-    return dir;
   }
 
   private isSplashDetectEnabled(): boolean {
@@ -101,14 +111,12 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   }
 
   private revokeUrlSafe(url: string | undefined): void {
-    if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    if (!url) return;
+    this.liveUrls.delete(url);
+    this.managedUrls.add(url);
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       try {
         URL.revokeObjectURL(url);
-        this.revokedUrls.add(url);
-        if (this.revokedUrls.size > 500) {
-          const oldest = this.revokedUrls.values().next().value;
-          if (oldest) this.revokedUrls.delete(oldest);
-        }
       } catch {}
     }
   }
@@ -120,7 +128,12 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
     key: string,
     url: string
   ): void {
-    this.revokedUrls.delete(url);
+    const prevUrl = cache.get(key);
+    if (prevUrl && prevUrl !== url) {
+      this.revokeUrlSafe(prevUrl);
+    }
+    this.managedUrls.add(url);
+    this.liveUrls.add(url);
     cache.set(key, url);
     const idx = lru.indexOf(key);
     if (idx !== -1) {
@@ -162,7 +175,7 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   }
 
   public isUrlRevoked(url: string | undefined): boolean {
-    return Boolean(url && this.revokedUrls.has(url));
+    return Boolean(url && this.managedUrls.has(url) && !this.liveUrls.has(url));
   }
 
   public isCachedCoverUrlLive(url: string): boolean {
@@ -380,23 +393,32 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
     }
 
     const signal = options?.signal;
+    const gen = this.refreshGen.get(cacheKey) || 0;
     const renderPromise = this.enqueue(async () => {
       if (signal?.aborted) {
         throw new Error('Thumbnail task aborted');
       }
       const cacheDir = await this.ensureCacheDirectory();
-      const diskPath = this.getDiskCachePath(cacheDir, key, mtime, splashEnabled);
+      const diskPath = cacheDir ? this.getDiskCachePath(cacheDir, key, mtime, splashEnabled) : null;
 
-      // 3. Check disk cache
-      if (typeof IOUtils !== 'undefined') {
-        const exists = await IOUtils.exists(diskPath);
-        if (exists) {
-          const bytes = await IOUtils.read(diskPath);
-          const mimeType = this.detectImageMimeType(bytes);
-          const blob = new Blob([bytes], { type: mimeType });
-          const url = URL.createObjectURL(blob);
-          this.recordLruAccess(cacheKey, url);
-          return url;
+      // 3. Check disk cache (guarded against corrupt 0-byte files or concurrent clearCache)
+      if (diskPath && typeof IOUtils !== 'undefined') {
+        try {
+          const exists = await IOUtils.exists(diskPath);
+          if (exists) {
+            const bytes = await IOUtils.read(diskPath);
+            if (bytes && bytes.length >= 4) {
+              const mimeType = this.detectImageMimeType(bytes);
+              const blob = new Blob([bytes], { type: mimeType });
+              const url = URL.createObjectURL(blob);
+              if ((this.refreshGen.get(cacheKey) || 0) === gen) {
+                this.recordLruAccess(cacheKey, url);
+              }
+              return url;
+            }
+          }
+        } catch {
+          // Fall through to PDF rendering on transient/corrupt disk read
         }
       }
 
@@ -415,8 +437,11 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
         blob = await generateTypographyFallbackCover(card, 'No PDF Attached');
       }
 
-      // 5. Save to disk cache (skip persisting temporary fallback covers so transient failures can self-heal)
-      if (typeof IOUtils !== 'undefined' && !(blob as any)?.__isFallbackCover) {
+      const isFallback = Boolean((blob as any)?.__isFallbackCover);
+      const isStale = (this.refreshGen.get(cacheKey) || 0) !== gen;
+
+      // 5. Save to disk cache (skip persisting temporary fallback covers or stale refreshed renders)
+      if (diskPath && typeof IOUtils !== 'undefined' && !isFallback && !isStale) {
         try {
           const arrayBuffer = await blob.arrayBuffer();
           await IOUtils.write(diskPath, new Uint8Array(arrayBuffer));
@@ -425,12 +450,16 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
         }
       }
 
-      // 6. Store in memory and return
+      // 6. Store in memory (skip caching transient fallback covers so undownloaded cloud PDFs can self-heal)
       const url = URL.createObjectURL(blob);
-      this.recordLruAccess(cacheKey, url);
+      if (!isFallback && !isStale) {
+        this.recordLruAccess(cacheKey, url);
+      }
       return url;
     }, options).finally(() => {
-      this.pendingRenders.delete(cacheKey);
+      if (this.pendingRenders.get(cacheKey) === renderPromise) {
+        this.pendingRenders.delete(cacheKey);
+      }
     });
 
     this.pendingRenders.set(cacheKey, renderPromise);
@@ -512,40 +541,49 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
     item: any,
     attachment: any,
     logicalPage: number,
-    cardData?: Partial<PaperCardData>
+    cardData?: Partial<PaperCardData>,
+    signal?: AbortSignal
   ): Promise<PdfPageRenderResult | null> {
+    if (signal?.aborted) return null;
     const { pdfPath, isPdf } = await this.resolvePdfPathFromAttachment(attachment);
-    if (!pdfPath || !isPdf) {
+    if (!pdfPath || !isPdf || signal?.aborted) {
       return null;
     }
 
     const { cacheKey } = this.getCacheIdentity(item, attachment);
     const card = this.buildFallbackCardData(item, cardData);
-    const res = await renderPdfPage(pdfPath, logicalPage, {
-      maxWidth: 1440,
-      maxHeight: 1920,
-      maxScale: 2.5,
-      cardData: card
-    });
-    if (res.totalPages > 0) {
-      const clampedLogical = Math.min(res.totalPages, Math.max(1, Math.floor(logicalPage || 1)));
-      this.pageCountMap.set(cacheKey, {
-        totalPages: res.totalPages,
-        pageOffset: Math.max(0, res.actualPageNumber - clampedLogical)
-      });
-    }
-    const url = URL.createObjectURL(res.blob);
-    return {
-      url,
-      totalPages: res.totalPages,
-      actualPageNumber: res.actualPageNumber
-    };
+    return this.enqueue(
+      async () => {
+        if (signal?.aborted) return null;
+        const res = await renderPdfPage(pdfPath, logicalPage, {
+          maxWidth: 1440,
+          maxHeight: 1920,
+          maxScale: 2.5,
+          cardData: card
+        });
+        if (signal?.aborted) return null;
+        if (res.totalPages > 0) {
+          const clampedLogical = Math.min(res.totalPages, Math.max(1, Math.floor(logicalPage || 1)));
+          this.pageCountMap.set(cacheKey, {
+            totalPages: res.totalPages,
+            pageOffset: Math.max(0, res.actualPageNumber - clampedLogical)
+          });
+        }
+        const url = URL.createObjectURL(res.blob);
+        return {
+          url,
+          totalPages: res.totalPages,
+          actualPageNumber: res.actualPageNumber
+        };
+      },
+      { priority: 'high', signal }
+    ).catch(() => null);
   }
 
   public async saveThumbnail(itemKey: string, blob: Blob): Promise<string> {
     const cacheDir = await this.ensureCacheDirectory();
-    const diskPath = this.getDiskCachePath(cacheDir, itemKey, Date.now());
-    if (typeof IOUtils !== 'undefined') {
+    if (cacheDir && typeof IOUtils !== 'undefined') {
+      const diskPath = this.getDiskCachePath(cacheDir, itemKey, Date.now());
       const arrayBuffer = await blob.arrayBuffer();
       await IOUtils.write(diskPath, new Uint8Array(arrayBuffer));
     }
@@ -557,6 +595,7 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   public async refreshThumbnail(item: any, attachment?: any, cardData?: Partial<PaperCardData>): Promise<string> {
     const { key, mtime, cacheKey } = this.getCacheIdentity(item, attachment);
     const basePrefix = `${key}_${mtime}`;
+    this.refreshGen.set(cacheKey, (this.refreshGen.get(cacheKey) || 0) + 1);
 
     // Evict existing page 1 (both splash and nosplash variants), page preview variants, and active PDF session
     this.pageCountMap.delete(cacheKey);
@@ -587,7 +626,7 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
     }
 
     const cacheDir = await this.ensureCacheDirectory();
-    if (typeof IOUtils !== 'undefined') {
+    if (cacheDir && typeof IOUtils !== 'undefined') {
       for (const splashVariant of [true, false]) {
         const diskPath = this.getDiskCachePath(cacheDir, key, mtime, splashVariant);
         try {
@@ -652,12 +691,27 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
       }
     }
 
-    const dir = this.getCacheDirectory();
-    if (typeof IOUtils !== 'undefined') {
+    const dir = await this.ensureCacheDirectory();
+    if (dir && typeof IOUtils !== 'undefined') {
       for (const splashVariant of [true, false]) {
         const diskPath = this.getDiskCachePath(dir, key, mtime, splashVariant);
         try {
           await IOUtils.remove(diskPath, { ignoreAbsent: true });
+        } catch {}
+      }
+      // When mtime is omitted, sweep any cached variants for this item key
+      if (mtime === '' && typeof IOUtils.getChildren === 'function') {
+        try {
+          const safeKey = String(key).replace(/[^a-zA-Z0-9_-]/g, '_');
+          const children: string[] = await IOUtils.getChildren(dir);
+          for (const child of children || []) {
+            const name = String(child).split(/[\\/]/).pop() || '';
+            if (name.startsWith(`${safeKey}_`)) {
+              try {
+                await IOUtils.remove(child, { ignoreAbsent: true });
+              } catch {}
+            }
+          }
         } catch {}
       }
     }

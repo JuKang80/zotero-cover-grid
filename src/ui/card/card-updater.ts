@@ -74,10 +74,13 @@ export function updatePaperCardThumbnail(cardEl: HTMLElement, url: string) {
   if (img) {
     if (url) {
       if (img.getAttribute('src') === url) {
-        wrapper?.classList.remove('is-loading');
-        img.classList.add('is-loaded');
-        img.style.display = '';
-        if (bookCover) bookCover.style.display = 'none';
+        const isBroken = (img as any).complete === true && (img as any).naturalWidth === 0;
+        if (!isBroken) {
+          wrapper?.classList.remove('is-loading');
+          img.classList.add('is-loaded');
+          img.style.display = '';
+          if (bookCover) bookCover.style.display = 'none';
+        }
         return;
       }
       wrapper?.classList.add('is-loading');

@@ -3,7 +3,7 @@ import { injectToolbarControls } from './toolbar';
 import { VirtualGridScroller } from './virtual-scroller';
 import { WindowCoverGridController } from '../sync/window-controller';
 import { selectItemInZotero, selectItemsInZotero, openItemInZotero, deleteItemsInZotero } from './item-actions';
-import { showPaperCardContextMenu } from './context-menu';
+import { showPaperCardContextMenu, closeActiveContextMenu } from './context-menu';
 import { formatFullApa7Bibliography, copyTextToClipboard } from '../utils/apa-formatter';
 
 declare const ZoteroPane: any;
@@ -176,21 +176,25 @@ export function injectCoverGridUI(win: any) {
     onCopyCitation: async (items, asCitation) => {
       const zp = win.ZoteroPane || (typeof ZoteroPane !== 'undefined' ? ZoteroPane : null);
       const z = win.Zotero || (typeof Zotero !== 'undefined' ? Zotero : null);
-      // 1. Try native Zotero Quick Copy if available
+      // 1. Prefer native Zotero Quick Copy (respects user's configured CSL/BibTeX format)
+      let nativeCopied = false;
       try {
         if (typeof zp?.copySelectedItemsToClipboard === 'function') {
           zp.copySelectedItemsToClipboard(Boolean(asCitation));
+          nativeCopied = true;
         }
       } catch {}
-      // 2. Reliable APA 7 / Note clipboard copy
-      const lines = items.map((card) => {
-        const zItem = z?.Items?.get ? z.Items.get(card.id) : null;
-        if (card.itemType === 'note') {
-          return card.notePreview ? `${card.title}\n${card.notePreview}` : card.title;
-        }
-        return asCitation ? card.citationText : formatFullApa7Bibliography(card, zItem);
-      });
-      await copyTextToClipboard(lines.join('\n\n'), win);
+      // 2. Fallback to APA 7 / Note clipboard copy only when native Quick Copy is unavailable
+      if (!nativeCopied) {
+        const lines = items.map((card) => {
+          const zItem = z?.Items?.get ? z.Items.get(card.id) : null;
+          if (card.itemType === 'note') {
+            return card.notePreview ? `${card.title}\n${card.notePreview}` : card.title;
+          }
+          return asCitation ? card.citationText : formatFullApa7Bibliography(card, zItem);
+        });
+        await copyTextToClipboard(lines.join('\n\n'), win);
+      }
       // 3. Subtle non-flashy notification
       toolbar?.showStatusMessage?.('Citation copied');
       try {
@@ -250,7 +254,7 @@ export function injectCoverGridUI(win: any) {
             const targetIds = scroller.getSelectedIds().includes(card.id)
               ? scroller.getSelectedIds()
               : [card.id];
-            await deleteItemsInZotero(win, targetIds, false);
+            await deleteItemsInZotero(win, targetIds, true);
           }
         }
       });
@@ -267,6 +271,7 @@ export function injectCoverGridUI(win: any) {
     scroller,
     controller,
     cleanup: () => {
+      closeActiveContextMenu();
       controller.destroy();
       toolbar?.destroy();
       gridEl.remove();
@@ -323,8 +328,13 @@ export function cleanupCoverGridUI(win: any) {
     }
   }
 
-  // Step 6: Tear down instance controller and clear window reference
+  // Step 6: Tear down active context menu, instance controller, legacy tab instance, and clear window references
+  closeActiveContextMenu();
+  doc.getElementById('cover-grid-context-menu')?.remove();
   win.__zoteroCoverGridInstance?.cleanup?.();
+  win.__zoteroCoverGridTabInstance?.cleanup?.();
+  win.__zoteroCoverGridTabInstance?.controller?.destroy?.();
+  win.__zoteroCoverGridTabInstance?.scroller?.destroy?.();
   delete win.__zoteroCoverGridInstance;
   delete win.__zoteroCoverGridTabInstance;
 

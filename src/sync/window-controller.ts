@@ -1,7 +1,6 @@
 import { PaperCardData, ReadStatus } from '../types';
 import { VirtualGridScroller } from '../ui/virtual-scroller';
 import { thumbnailCacheManager } from '../services/cache-manager';
-import { clearPdfSessionPool } from '../services/pdf-thumbnail-service';
 import { updatePaperCardThumbnail, updatePaperCardPagePill } from '../ui/paper-card';
 import { QuickLookModal } from '../ui/quick-look-modal';
 import { openItemInZotero } from '../ui/item-actions';
@@ -126,6 +125,7 @@ export class WindowCoverGridController {
     const items = await this.fetcher.fetchCollectionItems(signal);
     if (signal.aborted) return;
 
+    this.filterEngine.syncSearchBoxValue();
     this.allItems = items;
     this.applyFilter();
 
@@ -568,12 +568,13 @@ export class WindowCoverGridController {
       initialPage,
       totalPages,
       pageOffset: pageInfo.pageOffset,
-      onRenderPage: async (_c, pageNum) => {
+      onRenderPage: async (_c, pageNum, signal) => {
         return await thumbnailCacheManager.renderHighResPage(
           resolved.zItem,
           resolved.attachment,
           pageNum,
-          card
+          card,
+          signal
         );
       },
       onPageChange: (_c, pageNum) => {
@@ -646,6 +647,16 @@ export class WindowCoverGridController {
 
   public async regenerateCover(card: PaperCardData): Promise<void> {
     try {
+      const resolved = await this.resolvePdfAttachment(card);
+      if (resolved && resolved.attachment && resolved.isPdf) {
+        const url = await thumbnailCacheManager.refreshThumbnail(resolved.zItem, resolved.attachment, card);
+        card.coverThumbnailUrl = url;
+        const cardEl = this.scroller?.getCardElement(card.id);
+        if (cardEl) {
+          updatePaperCardThumbnail(cardEl, url);
+        }
+        return;
+      }
       await thumbnailCacheManager.deleteThumbnail(card.key, '');
       const ctrl = this.abortController;
       if (ctrl) {
@@ -672,7 +683,6 @@ export class WindowCoverGridController {
     this.resetActiveCardPreview();
     this.quickLookModal?.destroy();
     this.quickLookModal = null;
-    void clearPdfSessionPool();
     this.treeDnD.destroy();
     this.filterEngine.destroy();
     this.notifierHandler.destroy();

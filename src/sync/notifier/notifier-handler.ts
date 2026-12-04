@@ -49,63 +49,86 @@ export class NotifierHandler {
       return;
     }
 
-    const numIds = Array.isArray(ids) ? ids.map(Number) : (ids ? [Number(ids)] : []);
+    const parseItemIds = (rawIds: string[] | number[]): number[] => {
+      const list = Array.isArray(rawIds) ? rawIds : (rawIds ? [rawIds] : []);
+      const out: number[] = [];
+      for (const raw of list) {
+        // Zotero item-tag events pass composite "<itemID>-<tagID>" strings
+        const token = typeof raw === 'string' && raw.includes('-') ? raw.split('-')[0] : raw;
+        const n = Number(token);
+        if (Number.isFinite(n) && n > 0) {
+          out.push(n);
+        }
+      }
+      return out;
+    };
+
+    const numIds = parseItemIds(ids);
 
     if (type === 'item') {
       if (event === 'modify') {
-        this.patchItems(numIds);
-      } else if (event === 'delete') {
+        void this.patchItems(numIds);
+      } else if (event === 'delete' || event === 'trash') {
         this.removeItems(numIds);
       } else if (event === 'add') {
         this.options.onReload();
       }
     } else if (type === 'item-tag') {
-      this.patchItems(numIds);
+      void this.patchItems(numIds);
     } else if (type === 'collection-item') {
       this.options.onReload();
     }
   }
 
   public async patchItems(ids: number[]): Promise<void> {
+    if (this.isDestroyed || ids.length === 0) return;
     const z = this.options.win?.Zotero || (typeof Zotero !== 'undefined' ? Zotero : null);
     if (!z?.Items) return;
     const idSet = new Set(ids);
-    const allItems = this.options.getAllItems();
+    const snapshot = this.options.getAllItems();
+    const targetIds = snapshot.filter((it) => idSet.has(it.id)).map((it) => it.id);
 
-    for (let i = 0; i < allItems.length; i++) {
-      if (idSet.has(allItems[i].id)) {
+    for (const targetId of targetIds) {
+      if (this.isDestroyed) return;
+      try {
+        let zItem: any = null;
         try {
-          let zItem: any = null;
-          try {
-            zItem = z.Items.get(allItems[i].id);
-          } catch {
-            if (z.Items.getAsync) {
-              zItem = await z.Items.getAsync(allItems[i].id);
-            }
-          }
-          if (zItem) {
-            if (typeof zItem.loadDataType === 'function') {
-              try {
-                await zItem.loadDataType('tags');
-              } catch {}
-            }
-            const prevThumbnailUrl = allItems[i].coverThumbnailUrl;
-            const prevHasPdf = allItems[i].hasPdf;
-            const prevPdfResolved = allItems[i].pdfResolved;
-            allItems[i] = extractPaperCardData(zItem);
-            if (prevThumbnailUrl) {
-              allItems[i].coverThumbnailUrl = prevThumbnailUrl;
-            }
-            allItems[i].hasPdf = prevHasPdf;
-            allItems[i].pdfResolved = prevPdfResolved;
-          }
+          zItem = z.Items.get(targetId);
         } catch {
-          // Ignore
+          zItem = null;
         }
+        if ((!zItem || typeof zItem !== 'object') && z.Items.getAsync) {
+          zItem = await z.Items.getAsync(targetId);
+        }
+        if (this.isDestroyed) return;
+        if (zItem && typeof zItem === 'object') {
+          if (typeof zItem.loadDataType === 'function') {
+            try {
+              await zItem.loadDataType('tags');
+            } catch {}
+          }
+          if (this.isDestroyed) return;
+          const currentItems = this.options.getAllItems();
+          const idx = currentItems.findIndex((it) => it.id === targetId);
+          if (idx === -1) continue;
+          const prevThumbnailUrl = currentItems[idx].coverThumbnailUrl;
+          const prevHasPdf = currentItems[idx].hasPdf;
+          const prevPdfResolved = currentItems[idx].pdfResolved;
+          currentItems[idx] = extractPaperCardData(zItem);
+          if (prevThumbnailUrl) {
+            currentItems[idx].coverThumbnailUrl = prevThumbnailUrl;
+          }
+          currentItems[idx].hasPdf = prevHasPdf;
+          currentItems[idx].pdfResolved = prevPdfResolved;
+        }
+      } catch {
+        // Ignore
       }
     }
 
-    this.options.onFilter();
+    if (!this.isDestroyed) {
+      this.options.onFilter();
+    }
   }
 
   public removeItems(ids: number[]): void {

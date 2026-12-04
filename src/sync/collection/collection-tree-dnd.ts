@@ -62,24 +62,49 @@ export class CollectionTreeDnD {
         let targetCol = colIdAttr && z?.Collections?.get ? z.Collections.get(Number(colIdAttr)) : null;
 
         // Fallback: Zotero 10 VirtualizedTable row index -> collectionsView.getRow(idx).ref
+        let isTrashDrop = false;
         if (!targetCol && zpRef?.collectionsView) {
           const cv = zpRef.collectionsView;
           let rowIdx = -1;
-          const idxAttr = rowEl?.getAttribute?.('data-row-index') ?? rowEl?.getAttribute?.('aria-rowindex');
-          if (idxAttr != null && !isNaN(Number(idxAttr))) {
-            rowIdx = Number(idxAttr);
+          const dataRowIdx = rowEl?.getAttribute?.('data-row-index');
+          const ariaRowIdx = rowEl?.getAttribute?.('aria-rowindex');
+          if (dataRowIdx != null && !isNaN(Number(dataRowIdx))) {
+            rowIdx = Number(dataRowIdx);
+          } else if (ariaRowIdx != null && !isNaN(Number(ariaRowIdx))) {
+            // aria-rowindex is 1-based per ARIA spec; collectionsView.getRow() is 0-based
+            rowIdx = Math.max(0, Number(ariaRowIdx) - 1);
           } else if (typeof cv.tree?.getRowAtClientY === 'function' && typeof e.clientY === 'number') {
             rowIdx = cv.tree.getRowAtClientY(e.clientY);
           }
           if (rowIdx >= 0 && typeof cv.getRow === 'function') {
             const treeRow = cv.getRow(rowIdx);
-            const candidate = treeRow?.ref || treeRow;
-            if (candidate && (typeof candidate.addItems === 'function' || typeof candidate.addItem === 'function')) {
-              targetCol = candidate;
-            } else if (candidate?.id && z?.Collections?.get) {
-              targetCol = z.Collections.get(Number(candidate.id));
+            if (treeRow?.isTrash?.() || treeRow?.type === 'trash') {
+              isTrashDrop = true;
+            } else {
+              const candidate = treeRow?.ref || treeRow;
+              if (candidate && (typeof candidate.addItems === 'function' || typeof candidate.addItem === 'function')) {
+                targetCol = candidate;
+              } else if (candidate?.id && z?.Collections?.get) {
+                targetCol = z.Collections.get(Number(candidate.id));
+              }
             }
           }
+        }
+
+        if (isTrashDrop && z?.Items) {
+          e.preventDefault?.();
+          e.stopPropagation?.();
+          for (const id of itemIDs) {
+            const zItem = z.Items.getAsync ? await z.Items.getAsync(id) : z.Items.get?.(id);
+            if (zItem && !zItem.deleted) {
+              zItem.deleted = true;
+              if (typeof zItem.saveTx === 'function') {
+                await zItem.saveTx();
+              }
+            }
+          }
+          this.onReload();
+          return;
         }
 
         if (!targetCol && typeof (colTree as any).onDrop === 'function') {

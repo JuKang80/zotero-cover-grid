@@ -253,8 +253,8 @@ export async function deleteItemsInZotero(win: any, itemIds: number[], forceTras
       handledByPane = true;
     }
 
-    // When forceTrash is true (Cmd+Backspace / Shift+Delete) or fallback is needed: guarantee items are moved to trash
-    if ((!handledByPane || (forceTrash && selectedCol)) && z?.Items) {
+    // Fallback only when ZoteroPane native delete helper is unavailable
+    if (!handledByPane && z?.Items) {
       for (const id of itemIds) {
         const zItem = z.Items.getAsync ? await z.Items.getAsync(id) : z.Items.get?.(id);
         if (zItem && !zItem.deleted) {
@@ -266,8 +266,43 @@ export async function deleteItemsInZotero(win: any, itemIds: number[], forceTras
       }
     }
 
-    // Immediately remove deleted cards from the active grid view
-    win?.__zoteroCoverGridInstance?.controller?.removeItems?.(itemIds);
+    // Remove only items actually deleted or removed from the active collection (respecting Cancel in native dialog)
+    let removedIds = itemIds;
+    if (handledByPane && z?.Items) {
+      const confirmed: number[] = [];
+      for (const id of itemIds) {
+        let zItem: any = null;
+        try {
+          zItem = z.Items.get ? z.Items.get(id) : (z.Items.getAsync ? await z.Items.getAsync(id) : null);
+        } catch {}
+        if (!zItem || typeof zItem !== 'object') {
+          confirmed.push(id);
+          continue;
+        }
+        if (zItem.deleted === true) {
+          confirmed.push(id);
+          continue;
+        }
+        if (!forceTrash && selectedCol && typeof selectedCol.hasItem === 'function') {
+          try {
+            if (!selectedCol.hasItem(id)) {
+              confirmed.push(id);
+            }
+          } catch {
+            confirmed.push(id);
+          }
+          continue;
+        }
+        if (zItem.deleted !== false) {
+          confirmed.push(id);
+        }
+      }
+      removedIds = confirmed;
+    }
+
+    if (removedIds.length > 0) {
+      win?.__zoteroCoverGridInstance?.controller?.removeItems?.(removedIds);
+    }
   } catch (err) {
     z?.logError?.(err);
   }
