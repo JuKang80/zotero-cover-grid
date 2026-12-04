@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   renderPdfPage,
   getPdfPageInfo,
-  clearPdfSessionPool
+  clearPdfSessionPool,
+  setAddonRootURI
 } from '../src/services/pdf-thumbnail-service';
 import { ThumbnailCacheManager } from '../src/services/cache-manager';
 import { createPaperCardElement, updatePaperCardPagePill } from '../src/ui/paper-card';
@@ -643,5 +644,121 @@ describe('Card Page Preview & Quick Look Modal', () => {
     expect(pillImmediate.querySelector('.card-page-badge-btn')?.textContent).toBe('1 / 10');
 
     controller.destroy();
+  });
+
+  it('loads PDF.js via hostWin subscript fallback (pdf-loader.js) when ChromeUtils.importESModule fails in Zotero 10', async () => {
+    ChromeUtils.importESModule.mockRejectedValue(new Error('DOMMatrix is not defined'));
+
+    const mockPage = {
+      rotate: 0,
+      getTextContent: vi.fn().mockResolvedValue({ items: [{ str: 'Actual journal article body text' }] }),
+      getViewport: vi.fn(({ scale }: any) => ({ width: 600 * (scale || 1), height: 800 * (scale || 1) })),
+      render: vi.fn(() => ({ promise: Promise.resolve() }))
+    };
+    const mockPdfJs = {
+      GlobalWorkerOptions: { workerSrc: '' },
+      getDocument: vi.fn(() => ({
+        promise: Promise.resolve({
+          numPages: 7,
+          getPage: vi.fn().mockResolvedValue(mockPage),
+          destroy: vi.fn().mockResolvedValue(undefined)
+        })
+      }))
+    };
+
+    const loadSubScript = vi.fn((url: string, targetWin: any) => {
+      expect(url).toBe('jar:file:///mock/addon.xpi!/pdf-loader.js');
+      targetWin.__zoteroCoverGridLoadPdfJs = vi.fn().mockResolvedValue(mockPdfJs);
+    });
+    const hostWin: any = {
+      document,
+      Services: { scriptloader: { loadSubScript } }
+    };
+    const origGetMainWindow = g.Zotero.getMainWindow;
+    g.Zotero.getMainWindow = vi.fn(() => hostWin);
+    setAddonRootURI('jar:file:///mock/addon.xpi!');
+
+    try {
+      const info = await getPdfPageInfo('/tmp/zotero10-fallback.pdf');
+      expect(info.totalPages).toBe(7);
+      expect(loadSubScript).toHaveBeenCalledTimes(1);
+
+      const page2 = await renderPdfPage('/tmp/zotero10-fallback.pdf', 2);
+      expect(page2.totalPages).toBe(7);
+      expect(page2.actualPageNumber).toBe(2);
+      expect(mockPdfJs.GlobalWorkerOptions.workerSrc).toBe(
+        'resource://zotero/reader/pdf/build/pdf.worker.mjs'
+      );
+    } finally {
+      setAddonRootURI('');
+      g.Zotero.getMainWindow = origGetMainWindow;
+    }
+  });
+
+  it('falls back to <script type="module"> in hostWin.document when both ChromeUtils.importESModule and loadSubScript are unavailable', async () => {
+    ChromeUtils.importESModule.mockRejectedValue(new Error('importESModule rejected .mjs'));
+
+    const mockPage = {
+      rotate: 0,
+      getTextContent: vi.fn().mockResolvedValue({ items: [{ str: 'Paper body text' }] }),
+      getViewport: vi.fn(({ scale }: any) => ({ width: 600 * (scale || 1), height: 800 * (scale || 1) })),
+      render: vi.fn(() => ({ promise: Promise.resolve() }))
+    };
+    const mockPdfJs = {
+      GlobalWorkerOptions: { workerSrc: '' },
+      getDocument: vi.fn(() => ({
+        promise: Promise.resolve({
+          numPages: 4,
+          getPage: vi.fn().mockResolvedValue(mockPage),
+          destroy: vi.fn().mockResolvedValue(undefined)
+        })
+      }))
+    };
+
+    const appendedScripts: any[] = [];
+    const hostWin: any = {};
+    const mockDoc: any = {
+      createElementNS: vi.fn((_ns: string, tag: string) => {
+        if (tag === 'canvas') {
+          return document.createElement('canvas');
+        }
+        return {
+          type: '',
+          textContent: '',
+          addEventListener: vi.fn(),
+          remove: vi.fn()
+        };
+      }),
+      documentElement: {
+        appendChild: vi.fn((el: any) => {
+          appendedScripts.push(el);
+          // Simulate browser executing <script type="module"> and invoking window[cb](mod)
+          const cbKey = Object.keys(hostWin).find((k) => k.startsWith('__zoteroCoverGridPdfJsCb_'));
+          if (cbKey) {
+            queueMicrotask(() => hostWin[cbKey]?.(mockPdfJs));
+          }
+          return el;
+        })
+      }
+    };
+    hostWin.document = mockDoc;
+
+    const origGetMainWindow = g.Zotero.getMainWindow;
+    g.Zotero.getMainWindow = vi.fn(() => hostWin);
+    setAddonRootURI('');
+
+    try {
+      const info = await getPdfPageInfo('/tmp/module-script-fallback.pdf');
+      expect(info.totalPages).toBe(4);
+      expect(appendedScripts.length).toBe(1);
+      expect(appendedScripts[0].type).toBe('module');
+      expect(appendedScripts[0].remove).toHaveBeenCalledTimes(1);
+      expect(hostWin.__zoteroCoverGridPdfJs).toBe(mockPdfJs);
+      expect(
+        Object.keys(hostWin).some((k) => k.startsWith('__zoteroCoverGridPdfJsCb_'))
+      ).toBe(false);
+    } finally {
+      g.Zotero.getMainWindow = origGetMainWindow;
+    }
   });
 });

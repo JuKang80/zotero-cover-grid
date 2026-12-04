@@ -27,9 +27,22 @@ export {
 
 declare const ChromeUtils: any;
 declare const IOUtils: any;
+declare const Services: any;
 declare const Zotero: any;
 
 const MAX_PDF_FILE_BYTES = 150 * 1024 * 1024; // 150 MB safeguard against OOM on huge/corrupt files
+const PDF_JS_MODULE_LOAD_TIMEOUT_MS = 8_000;
+
+let addonRootURI = '';
+let moduleScriptSeq = 0;
+
+export function setAddonRootURI(rootURI: string | null | undefined): void {
+  if (!rootURI || typeof rootURI !== 'string') {
+    addonRootURI = '';
+    return;
+  }
+  addonRootURI = rootURI.endsWith('/') ? rootURI : `${rootURI}/`;
+}
 
 async function readPdfBytes(pdfPath: string): Promise<{ bytes?: Uint8Array; errorReason?: string }> {
   try {
@@ -60,7 +73,100 @@ async function readPdfBytes(pdfPath: string): Promise<{ bytes?: Uint8Array; erro
   }
 }
 
-async function loadPdfJs(_hostWin?: any): Promise<any> {
+async function loadPdfJsViaSubScript(hostWin: any): Promise<any> {
+  if (!hostWin) return null;
+  try {
+    if (hostWin.__zoteroCoverGridPdfJs && typeof hostWin.__zoteroCoverGridPdfJs.getDocument === 'function') {
+      return hostWin.__zoteroCoverGridPdfJs;
+    }
+    if (typeof hostWin.__zoteroCoverGridLoadPdfJs !== 'function') {
+      const loader =
+        hostWin.Services?.scriptloader ||
+        (typeof Services !== 'undefined' ? Services?.scriptloader : null);
+      if (addonRootURI && loader && typeof loader.loadSubScript === 'function') {
+        loader.loadSubScript(`${addonRootURI}pdf-loader.js`, hostWin);
+      }
+    }
+    if (typeof hostWin.__zoteroCoverGridLoadPdfJs === 'function') {
+      const mod = await hostWin.__zoteroCoverGridLoadPdfJs();
+      if (mod && typeof mod.getDocument === 'function') {
+        return mod;
+      }
+    }
+  } catch {
+    // Fall through to module script fallback
+  }
+  return null;
+}
+
+async function loadPdfJsViaModuleScript(hostWin: any): Promise<any> {
+  const doc = hostWin?.document;
+  const mountTarget = doc?.head || doc?.documentElement;
+  if (!hostWin || !doc || !mountTarget) return null;
+
+  if (hostWin.__zoteroCoverGridPdfJs && typeof hostWin.__zoteroCoverGridPdfJs.getDocument === 'function') {
+    return hostWin.__zoteroCoverGridPdfJs;
+  }
+
+  return new Promise<any>((resolve) => {
+    const callbackKey = `__zoteroCoverGridPdfJsCb_${++moduleScriptSeq}`;
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let script: HTMLScriptElement | null = null;
+
+    const finish = (mod: any) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      try {
+        delete hostWin[callbackKey];
+      } catch {}
+      try {
+        script?.remove?.();
+      } catch {}
+      if (mod && typeof mod.getDocument === 'function') {
+        try {
+          hostWin.__zoteroCoverGridPdfJs = mod;
+        } catch {}
+        resolve(mod);
+      } else {
+        resolve(null);
+      }
+    };
+
+    try {
+      hostWin[callbackKey] = (mod: any) => finish(mod);
+      script = (typeof doc.createElementNS === 'function'
+        ? doc.createElementNS('http://www.w3.org/1999/xhtml', 'script')
+        : doc.createElement('script')) as HTMLScriptElement;
+      script.type = 'module';
+      script.addEventListener?.('error', () => finish(null), { once: true });
+      script.textContent = [
+        '(async () => {',
+        '  let mod = null;',
+        '  try {',
+        '    mod = await import("resource://zotero/reader/pdf/build/pdf.mjs");',
+        '  } catch {',
+        '    try {',
+        '      mod = await import("resource://pdf.js/build/pdf.mjs");',
+        '    } catch {}',
+        '  }',
+        `  window[${JSON.stringify(callbackKey)}]?.(mod);`,
+        '})();'
+      ].join('\n');
+
+      timer = setTimeout(() => finish(null), PDF_JS_MODULE_LOAD_TIMEOUT_MS);
+      mountTarget.appendChild(script);
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+async function loadPdfJs(hostWin?: any): Promise<any> {
   let pdfjs: any;
   try {
     if (typeof ChromeUtils !== 'undefined' && ChromeUtils.importESModule) {
@@ -70,18 +176,30 @@ async function loadPdfJs(_hostWin?: any): Promise<any> {
         try {
           pdfjs = await ChromeUtils.importESModule('resource://pdf.js/build/pdf.mjs');
         } catch {
-          // Ignore if unavailable
+          // Fall through to Window ESM scope (where DOMMatrix is defined in Zotero 10)
         }
+      }
+    }
+
+    if (!pdfjs || typeof pdfjs.getDocument !== 'function') {
+      const targetWin = hostWin || getHostWindow();
+      pdfjs = await loadPdfJsViaSubScript(targetWin);
+      if (!pdfjs || typeof pdfjs.getDocument !== 'function') {
+        pdfjs = await loadPdfJsViaModuleScript(targetWin);
       }
     }
   } catch {
     return null;
   }
 
-  if (pdfjs?.GlobalWorkerOptions && !pdfjs.GlobalWorkerOptions.workerSrc) {
+  if (!pdfjs || typeof pdfjs.getDocument !== 'function') {
+    return null;
+  }
+
+  if (pdfjs.GlobalWorkerOptions && !pdfjs.GlobalWorkerOptions.workerSrc) {
     pdfjs.GlobalWorkerOptions.workerSrc = 'resource://zotero/reader/pdf/build/pdf.worker.mjs';
   }
-  return pdfjs || null;
+  return pdfjs;
 }
 
 function createPdfDocumentHelper(baseDoc: any) {
@@ -492,6 +610,11 @@ export async function renderPdfPage(
       actualPageNumber
     };
   } catch (err: any) {
+    if (typeof Zotero !== 'undefined' && typeof Zotero.debug === 'function') {
+      try {
+        Zotero.debug(`[CoverGrid] renderPdfPage failed for ${pdfPath} (p.${logicalPage}): ${err?.message || err}`);
+      } catch {}
+    }
     const errorMsg = err?.name === 'PasswordException' ? 'Password Protected' : 'Render Failed';
     const blob = await generateTypographyFallbackCover(cardData, errorMsg);
     return {

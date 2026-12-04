@@ -1,5 +1,6 @@
 import { injectCoverGridUI, cleanupCoverGridUI, ensureMainWindowStability } from './ui/index';
 import { thumbnailCacheManager } from './services/cache-manager';
+import { setAddonRootURI } from './services/pdf-thumbnail-service';
 
 declare const Cc: any;
 declare const Ci: any;
@@ -215,6 +216,9 @@ function destroyWindow(win: any) {
   cleanupCoverGridUI(win);
   delete win.__zoteroCoverGridInitialized;
   delete win.__zoteroCoverGridInitializing;
+  delete win.__zoteroCoverGridLoadPdfJs;
+  delete win.__zoteroCoverGridPdfJsPromise;
+  delete win.__zoteroCoverGridPdfJs;
   initializingWindows.delete(win);
 }
 
@@ -260,6 +264,7 @@ function checkForPluginUpdates(pluginID: string) {
 
 export function startup({ id, version, rootURI }: any, reason: number) {
   const pluginID = id || 'zotero-cover-grid@antigravity.user';
+  setAddonRootURI(rootURI);
 
   // 1. Initialize default preferences on root default branch
   setDefaultPreferences();
@@ -350,6 +355,7 @@ export function onMainWindowUnload({ window }: any) {
 }
 
 export function shutdown(data: any, reason: number) {
+  setAddonRootURI('');
   // 1. Revoke in-memory blob URLs
   thumbnailCacheManager.clearMemoryCache();
 
