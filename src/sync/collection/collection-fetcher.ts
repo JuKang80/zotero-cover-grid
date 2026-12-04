@@ -303,6 +303,7 @@ export class CollectionFetcher {
 
     let rawItems: any[] | null = null;
     let collectionChecked = false;
+    let isTrashView = false;
     const zp = this.win?.ZoteroPane || (typeof ZoteroPane !== 'undefined' ? ZoteroPane : null);
     const z = this.win?.Zotero || (typeof Zotero !== 'undefined' ? zObj : null);
     const doc = this.win?.document;
@@ -436,7 +437,7 @@ export class CollectionFetcher {
       }
 
       // Step B: Priority 2 - Special treeRow handling (Search, Trash, Unfiled, Duplicates, Virtual rows)
-      const isTrashView = Boolean(treeRow && (treeRow.isTrash?.() || treeRow.type === 'trash'));
+      isTrashView = Boolean(treeRow && (treeRow.isTrash?.() || treeRow.type === 'trash'));
       if ((rawItems == null || rawItems.length === 0) && !collectionChecked && treeRow) {
         // 1. treeRow.getItems() (e.g. Recently Read, My Publications, Feeds, empty Trash/Unfiled)
         if (typeof treeRow.getItems === 'function') {
@@ -466,13 +467,13 @@ export class CollectionFetcher {
 
         // 3. treeRow is Trash (only deleted items — never dump active library!)
         if (!collectionChecked && isTrashView) {
+          collectionChecked = true;
+          rawItems = [];
           try {
             const libraryID = zp?.getSelectedLibraryID?.() || z?.Libraries?.userLibraryID;
             if (typeof z?.Items?.getDeleted === 'function') {
-              collectionChecked = true;
               rawItems = await z.Items.getDeleted(libraryID);
             } else if (z?.Items?.getAll) {
-              collectionChecked = true;
               const allWithDeleted = await z.Items.getAll(libraryID, true, true);
               rawItems = Array.isArray(allWithDeleted)
                 ? allWithDeleted.filter((it: any) => it?.deleted === true)
@@ -721,23 +722,12 @@ export class CollectionFetcher {
     }
 
     // Filter to valid displayable paper items, standalone notes, and standalone attachments
-    const isTrashRowActive = Boolean(
-      (() => {
-        try {
-          const rows = zp?.getCollectionTreeRows?.() || (zp?.getCollectionTreeRow ? [zp.getCollectionTreeRow()] : []);
-          const r = Array.isArray(rows) ? rows[0] : null;
-          return r && (r.isTrash?.() || r.type === 'trash');
-        } catch {
-          return false;
-        }
-      })()
-    );
     const validItems = candidateItems.filter((it: any) => {
       if (!it) return false;
 
       // Exclude soft-deleted (trashed) items everywhere except inside Trash view
-      if (!isTrashRowActive && it.deleted === true) return false;
-      if (isTrashRowActive && it.deleted === false) return false;
+      if (!isTrashView && it.deleted === true) return false;
+      if (isTrashView && it.deleted === false) return false;
 
       // Annotations are never standalone paper cards
       if (typeof it.isAnnotation === 'function' && it.isAnnotation()) return false;

@@ -225,6 +225,16 @@ export async function deleteItemsInZotero(win: any, itemIds: number[], forceTras
       zp?.getSelectedCollection?.() ||
       (Array.isArray(zp?.getSelectedCollections?.()) ? zp.getSelectedCollections()[0] : null);
 
+    // Snapshot membership before native delete so recursiveCollections child items aren't falsely hidden on Cancel
+    const wasInSelectedCol = new Set<number>();
+    if (selectedCol && typeof selectedCol.hasItem === 'function') {
+      for (const id of itemIds) {
+        try {
+          if (selectedCol.hasItem(id)) wasInSelectedCol.add(id);
+        } catch {}
+      }
+    }
+
     let handledByPane = false;
     if (typeof zp?.deleteSelectedItems === 'function') {
       if (forceTrash) {
@@ -283,7 +293,7 @@ export async function deleteItemsInZotero(win: any, itemIds: number[], forceTras
           confirmed.push(id);
           continue;
         }
-        if (!forceTrash && selectedCol && typeof selectedCol.hasItem === 'function') {
+        if (!forceTrash && selectedCol && typeof selectedCol.hasItem === 'function' && wasInSelectedCol.has(id)) {
           try {
             if (!selectedCol.hasItem(id)) {
               confirmed.push(id);
@@ -292,9 +302,6 @@ export async function deleteItemsInZotero(win: any, itemIds: number[], forceTras
             confirmed.push(id);
           }
           continue;
-        }
-        if (zItem.deleted !== false) {
-          confirmed.push(id);
         }
       }
       removedIds = confirmed;

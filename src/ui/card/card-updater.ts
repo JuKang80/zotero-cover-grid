@@ -3,6 +3,7 @@ import { renderRichText, richTextToPlainText } from '../../utils/rich-text';
 import {
   formatBadgeText,
   formatItemTypeLabel,
+  isBadgeEnabled,
   isTagBandEnabled,
   renderColorDots,
 } from './card-dom-builder';
@@ -59,11 +60,12 @@ export function updatePaperCardMetadata(cardEl: HTMLElement, card: PaperCardData
 }
 
 export function updatePaperCardBadge(cardEl: HTMLElement, status: ReadStatus) {
-  const badge = cardEl.querySelector('.card-badge');
+  const badge = cardEl.querySelector('.card-badge') as HTMLElement | null;
   if (badge) {
     badge.className = `card-badge ${status}`;
     badge.textContent = formatBadgeText(status);
     badge.setAttribute('title', formatBadgeText(status));
+    badge.style.display = isBadgeEnabled() ? '' : 'none';
   }
 }
 

@@ -31,6 +31,8 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   private refreshGen = new Map<string, number>();
   private managedUrls = new Set<string>();
   private liveUrls = new Set<string>();
+  private fallbackUrls = new Set<string>();
+  private maxFallbackUrls = 100;
   private maxConcurrency = 3;
   private currentActive = 0;
   private taskQueue: Array<{
@@ -146,6 +148,19 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
       if (oldestKey) {
         this.revokeUrlSafe(cache.get(oldestKey));
         cache.delete(oldestKey);
+      }
+    }
+  }
+
+  private recordFallbackUrl(url: string): void {
+    this.managedUrls.add(url);
+    this.liveUrls.add(url);
+    this.fallbackUrls.add(url);
+    if (this.fallbackUrls.size > this.maxFallbackUrls) {
+      const oldest = this.fallbackUrls.values().next().value;
+      if (oldest) {
+        this.fallbackUrls.delete(oldest);
+        this.revokeUrlSafe(oldest);
       }
     }
   }
@@ -413,6 +428,8 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
               const url = URL.createObjectURL(blob);
               if ((this.refreshGen.get(cacheKey) || 0) === gen) {
                 this.recordLruAccess(cacheKey, url);
+              } else {
+                this.recordFallbackUrl(url);
               }
               return url;
             }
@@ -450,10 +467,12 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
         }
       }
 
-      // 6. Store in memory (skip caching transient fallback covers so undownloaded cloud PDFs can self-heal)
+      // 6. Store in memory (track transient/fallback covers separately so they can self-heal without leaking Blob URLs)
       const url = URL.createObjectURL(blob);
       if (!isFallback && !isStale) {
         this.recordLruAccess(cacheKey, url);
+      } else {
+        this.recordFallbackUrl(url);
       }
       return url;
     }, options).finally(() => {
@@ -648,6 +667,10 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
     for (const url of this.pageMemoryCache.values()) {
       this.revokeUrlSafe(url);
     }
+    for (const url of this.fallbackUrls) {
+      this.revokeUrlSafe(url);
+    }
+    this.fallbackUrls.clear();
     this.memoryCache.clear();
     this.lruKeys = [];
     this.pageMemoryCache.clear();

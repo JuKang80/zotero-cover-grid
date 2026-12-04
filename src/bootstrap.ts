@@ -163,6 +163,7 @@ async function initWindow(win: any) {
         }
       }
     }
+    if (isShutDown) return;
 
     if (win.ZoteroPane?.loadedPromise) {
       try {
@@ -172,9 +173,11 @@ async function initWindow(win: any) {
         ]);
       } catch {}
     }
+    if (isShutDown) return;
 
     // Fast-path DOM injection with rapid retry loop if items pane is still rendering in XUL deck
     const tryInject = () => {
+      if (isShutDown) return true;
       const targetDoc = win.document;
       if (!targetDoc) return false;
       ensureMainWindowStability(targetDoc, win);
@@ -194,17 +197,18 @@ async function initWindow(win: any) {
     };
 
     let injected = tryInject();
-    if (!injected && win.document) {
+    if (!injected && !isShutDown && win.document) {
       await new Promise<void>((resolve) => {
         let attempts = 0;
         const interval = (win.setInterval || setInterval)(() => {
-          if (tryInject() || ++attempts >= 30) {
+          if (isShutDown || tryInject() || ++attempts >= 30) {
             clearInterval(interval);
             resolve();
           }
         }, 15);
       });
     }
+    if (isShutDown) return;
 
     if (win.__zoteroCoverGridInstance || win.document?.getElementById('zotero-cover-grid')) {
       win.__zoteroCoverGridInitialized = true;
@@ -368,6 +372,9 @@ export function startup({ id, version, rootURI }: any, reason: number) {
     };
     Services.wm.addListener(windowListener);
   }
+
+  // 5. Check for updates respecting all global and per-addon auto-update user settings
+  checkForPluginUpdates(pluginID);
 }
 
 function checkForPluginUpdates(pluginID: string) {

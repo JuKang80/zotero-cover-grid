@@ -65,11 +65,31 @@ export class NotifierHandler {
 
     const numIds = parseItemIds(ids);
 
+    const isViewingTrash = (): boolean => {
+      try {
+        const zp = this.options.win?.ZoteroPane || (typeof (globalThis as any).ZoteroPane !== 'undefined' ? (globalThis as any).ZoteroPane : null);
+        const row =
+          zp?.getCollectionTreeRow?.() ||
+          zp?.getCollectionTreeRows?.()?.[0] ||
+          zp?.collectionsView?.selectedTreeRow ||
+          zp?.collectionsView?.selectedTreeRows?.[0];
+        return Boolean(row && (row.isTrash?.() || row.type === 'trash'));
+      } catch {
+        return false;
+      }
+    };
+
     if (type === 'item') {
       if (event === 'modify') {
         void this.patchItems(numIds);
-      } else if (event === 'delete' || event === 'trash') {
+      } else if (event === 'delete') {
         this.removeItems(numIds);
+      } else if (event === 'trash') {
+        if (isViewingTrash()) {
+          this.options.onReload();
+        } else {
+          this.removeItems(numIds);
+        }
       } else if (event === 'add') {
         this.options.onReload();
       }

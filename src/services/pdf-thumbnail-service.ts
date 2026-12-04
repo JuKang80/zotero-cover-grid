@@ -258,11 +258,10 @@ function createPdfDocumentHelper(baseDoc: any) {
       isEvalSupported: false,
       isOffscreenCanvasSupported: false,
       CanvasFactory: SafeCanvasFactory,
-      onPassword: (updatePassword: (pw: string) => void, reason?: number) => {
-        // Only try empty password once on NEED_PASSWORD (1); reject on INCORRECT_PASSWORD (2) to avoid infinite loop
-        if (reason === 1) {
-          updatePassword('');
-        }
+      onPassword: (_updatePassword: (pw: string) => void) => {
+        const err = new Error('Password Protected');
+        err.name = 'PasswordException';
+        throw err;
       }
     };
     if (safeOwnerDocument) {
@@ -314,6 +313,7 @@ interface PdfSessionEntry {
   disableFontFace: boolean;
   activeCount: number;
   pendingDestroy?: boolean;
+  retiredDocs?: Array<{ pdfDoc: any; loadingTask: any }>;
   timer?: any;
   reopenPromise?: Promise<PdfSessionEntry>;
 }
@@ -335,11 +335,29 @@ class PdfSessionPool {
     }, SESSION_IDLE_MS);
   }
 
+  private async destroyRetiredDocs(entry: PdfSessionEntry): Promise<void> {
+    if (!entry.retiredDocs || entry.retiredDocs.length === 0) return;
+    const retired = entry.retiredDocs.splice(0, entry.retiredDocs.length);
+    for (const old of retired) {
+      if (old.pdfDoc && typeof old.pdfDoc.destroy === 'function') {
+        try {
+          await old.pdfDoc.destroy();
+        } catch {}
+      }
+      if (old.loadingTask && typeof old.loadingTask.destroy === 'function') {
+        try {
+          await old.loadingTask.destroy();
+        } catch {}
+      }
+    }
+  }
+
   private async destroyEntry(entry: PdfSessionEntry): Promise<void> {
     if (entry.timer) {
       clearTimeout(entry.timer);
       entry.timer = undefined;
     }
+    await this.destroyRetiredDocs(entry);
     if (entry.pdfDoc && typeof entry.pdfDoc.destroy === 'function') {
       try {
         await entry.pdfDoc.destroy();
@@ -360,9 +378,13 @@ class PdfSessionPool {
   public endRender(entry: PdfSessionEntry): void {
     entry.activeCount = Math.max(0, entry.activeCount - 1);
     entry.lastUsed = Date.now();
-    if (entry.pendingDestroy && entry.activeCount === 0) {
-      entry.pendingDestroy = false;
-      void this.destroyEntry(entry);
+    if (entry.activeCount === 0) {
+      if (entry.pendingDestroy) {
+        entry.pendingDestroy = false;
+        void this.destroyEntry(entry);
+      } else if (entry.retiredDocs && entry.retiredDocs.length > 0) {
+        void this.destroyRetiredDocs(entry);
+      }
     }
   }
 
@@ -562,12 +584,15 @@ class PdfSessionPool {
         entry.lastUsed = Date.now();
         this.scheduleEviction(entry);
 
-        // Destroy old doc only if no sibling render is currently using it
+        // Destroy old doc immediately if idle, or defer until active sibling renders complete
         if (entry.activeCount <= 1) {
           try {
             await prevDoc?.destroy?.();
             await prevTask?.destroy?.();
           } catch {}
+        } else {
+          if (!entry.retiredDocs) entry.retiredDocs = [];
+          entry.retiredDocs.push({ pdfDoc: prevDoc, loadingTask: prevTask });
         }
         return entry;
       } catch (err) {
