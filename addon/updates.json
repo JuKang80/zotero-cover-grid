@@ -3,6 +3,17 @@
     "zotero-cover-grid@antigravity.user": {
       "updates": [
         {
+          "version": "0.4.8",
+          "update_link": "https://github.com/JuKang80/zotero-cover-grid/releases/download/v0.4.8/zotero-cover-grid.xpi",
+          "update_hash": "sha256:2f2a52822a89fe0986377c15c3b5ce56e18d7f84fef23f52cb47c117fb6e005e",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "6.999",
+              "strict_max_version": "11.*"
+            }
+          }
+        },
+        {
           "version": "0.4.7",
           "update_link": "https://github.com/JuKang80/zotero-cover-grid/releases/download/v0.4.7/zotero-cover-grid.xpi",
           "update_hash": "sha256:af34398de5a814d18e20f0253f5f3aa4d8d46e7c3603a4326a9a7a3bcdc7108d",
