@@ -6,6 +6,25 @@
  * Fully licensed under MIT. Strictly uses standard public Zotero 10 APIs.
  */
 
+const selectItemSeqMap = new WeakMap<object, number>();
+let fallbackSelectSeq = 0;
+
+function nextSelectSeq(win: any): number {
+  if (win && typeof win === 'object') {
+    const next = (selectItemSeqMap.get(win) || 0) + 1;
+    selectItemSeqMap.set(win, next);
+    return next;
+  }
+  return ++fallbackSelectSeq;
+}
+
+function getSelectSeq(win: any): number {
+  if (win && typeof win === 'object') {
+    return selectItemSeqMap.get(win) || 0;
+  }
+  return fallbackSelectSeq;
+}
+
 export function selectItemInZotero(win: any, itemId: number): void {
   const zp = win?.ZoteroPane || (typeof (globalThis as any).ZoteroPane !== 'undefined' ? (globalThis as any).ZoteroPane : null);
   const z = win?.Zotero || (typeof (globalThis as any).Zotero !== 'undefined' ? (globalThis as any).Zotero : null);
@@ -57,10 +76,12 @@ export function selectItemInZotero(win: any, itemId: number): void {
       }
     };
 
+    const selectSeq = nextSelectSeq(win);
     if (item) {
       applyItemView(item);
     } else if (z?.Items?.getAsync) {
       z.Items.getAsync(itemId).then((asyncItem: any) => {
+        if (selectSeq !== getSelectSeq(win)) return;
         applyItemView(asyncItem);
       }).catch(() => {});
     }

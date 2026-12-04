@@ -175,6 +175,7 @@ export class FilterEngine {
     };
 
     const handleKey = (e: any) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         if ('value' in inputEl) inputEl.value = '';
         if (searchBox !== inputEl && 'value' in searchBox) searchBox.value = '';

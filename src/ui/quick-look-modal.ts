@@ -582,12 +582,31 @@ export class QuickLookModal {
 
   private handleKeyDown(e: KeyboardEvent): void {
     if (!this.isOpen()) return;
+    if (e.isComposing || e.keyCode === 229) return;
 
     const stopEvent = () => {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation?.();
     };
+
+    if (e.key === 'Tab') {
+      stopEvent();
+      const focusables = Array.from(
+        this.dialogEl?.querySelectorAll?.('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])') || []
+      ).filter((el: any) => !el.hidden && el.style?.display !== 'none') as HTMLElement[];
+      if (focusables.length > 0) {
+        const active = this.doc?.activeElement as HTMLElement | null;
+        const idx = active ? focusables.indexOf(active) : -1;
+        const nextIdx = e.shiftKey
+          ? (idx <= 0 ? focusables.length - 1 : idx - 1)
+          : (idx === -1 || idx >= focusables.length - 1 ? 0 : idx + 1);
+        try {
+          focusables[nextIdx]?.focus?.({ preventScroll: true });
+        } catch {}
+      }
+      return;
+    }
 
     if (e.key === 'Escape') {
       stopEvent();
@@ -641,7 +660,8 @@ export class QuickLookModal {
     if (
       blockedGridKeys.includes(e.key) ||
       /^[0-9]$/.test(e.key) ||
-      ((e.metaKey || e.ctrlKey) && ['a', 'c'].includes(e.key.toLowerCase()))
+      ((e.metaKey || e.ctrlKey) &&
+        (['a', 'c'].includes(e.key.toLowerCase()) || e.code === 'KeyA' || e.code === 'KeyC'))
     ) {
       stopEvent();
       return;

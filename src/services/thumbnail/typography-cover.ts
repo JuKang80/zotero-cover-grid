@@ -27,51 +27,80 @@ export async function generateTypographyFallbackCover(
     ctx.fillStyle = '#38bdf8';
     ctx.fillRect(0, 0, width, 8);
 
-    // Year Badge
+    // Year Badge (dynamic width for pre-1900 / text dates like "in press")
     if (card.year) {
+      const yearStr = String(card.year).trim();
+      ctx.font = 'bold 14px sans-serif';
+      const measuredW = typeof ctx.measureText === 'function' ? ctx.measureText(yearStr).width : yearStr.length * 9;
+      const badgeW = Math.min(width - 80, Math.max(70, Math.ceil(measuredW) + 24));
       ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
       ctx.beginPath();
       if (typeof ctx.roundRect === 'function') {
-        ctx.roundRect(40, 40, 70, 28, 4);
+        ctx.roundRect(40, 40, badgeW, 28, 4);
       } else {
-        ctx.rect(40, 40, 70, 28);
+        ctx.rect(40, 40, badgeW, 28);
       }
       ctx.fill();
 
       ctx.fillStyle = '#38bdf8';
-      ctx.font = 'bold 14px sans-serif';
-      ctx.fillText(String(card.year), 52, 60);
+      ctx.fillText(yearStr, 52, 60, badgeW - 24);
     }
 
-    // Title (multi-line word wrap with clean plain text & unicode superscripts)
+    // Title (multi-line word & CJK/long-token character wrap with clean plain text & unicode superscripts)
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 22px serif';
     const title = richTextToPlainText(card.title || 'Untitled Document');
+    const maxLineW = width - 80;
+    const measure = (s: string) => (typeof ctx.measureText === 'function' ? ctx.measureText(s).width : s.length * 13);
     const words = title.split(' ');
     let line = '';
     let y = 140;
 
-    for (let i = 0; i < words.length; i++) {
-      const testLine = line + words[i] + ' ';
-      const metrics = ctx.measureText(testLine);
-      if (metrics.width > width - 80 && i > 0) {
-        ctx.fillText(line, 40, y);
-        line = words[i] + ' ';
+    for (let i = 0; i < words.length && y <= 450; i++) {
+      const word = words[i];
+      if (!word) continue;
+      const candidate = line ? `${line} ${word}` : word;
+      if (measure(candidate) <= maxLineW) {
+        line = candidate;
+        continue;
+      }
+      if (line) {
+        ctx.fillText(line, 40, y, maxLineW);
+        line = '';
         y += 34;
         if (y > 450) {
-          line += '...';
+          line = '...';
           break;
         }
+      }
+      if (measure(word) <= maxLineW) {
+        line = word;
       } else {
-        line = testLine;
+        let chunk = '';
+        for (const ch of Array.from(word)) {
+          if (measure(chunk + ch) > maxLineW && chunk) {
+            ctx.fillText(chunk, 40, y, maxLineW);
+            y += 34;
+            chunk = ch;
+            if (y > 450) {
+              chunk = '...';
+              break;
+            }
+          } else {
+            chunk += ch;
+          }
+        }
+        line = chunk;
       }
     }
-    ctx.fillText(line, 40, y);
+    if (line) {
+      ctx.fillText(line, 40, y, maxLineW);
+    }
 
     // Author
     ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
     ctx.font = '16px sans-serif';
-    ctx.fillText(card.authorText || 'Unknown Author', 40, height - 70);
+    ctx.fillText(card.authorText || 'Unknown Author', 40, height - 70, maxLineW);
 
     // Reason tag at bottom
     ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';

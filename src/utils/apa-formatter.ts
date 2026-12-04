@@ -35,8 +35,10 @@ export function extractPaperCardData(item: any): PaperCardData {
           item.filename ||
           '';
         if (fallbackTitle && String(fallbackTitle).trim()) {
-          // If fallback is a filename with extension (e.g. .pdf), clean it for display
-          title = String(fallbackTitle).trim().replace(/\.[^.]+$/, '');
+          // Strip only known file extensions so titles like "Dr. Smith" or "v2.0" are preserved
+          title = String(fallbackTitle)
+            .trim()
+            .replace(/\.(pdf|epub|html?|docx?|rtf|djvu?|txt|md|png|jpe?g|gif|webp|pptx?|xlsx?)$/i, '');
         }
       }
     } catch {
@@ -99,25 +101,10 @@ export function extractPaperCardData(item: any): PaperCardData {
         } catch {}
       }
       const contentType = String(item.attachmentContentType || '').toLowerCase();
-      const isExplicitNonPdf =
-        Boolean(
-          item.isSnapshotAttachment?.() ||
-          item.isEPUBAttachment?.() ||
-          item.isImageAttachment?.() ||
-          item.isVideoAttachment?.() ||
-          item.attachmentLinkMode === 3
-        ) ||
-        contentType.includes('html') ||
-        contentType.includes('epub') ||
-        contentType.startsWith('image/') ||
-        contentType.startsWith('video/') ||
-        /\.(html?|epub|png|jpe?g|gif|webp|svg|mp4|mov|docx?|xlsx?|pptx?|txt|md|csv|zip)$/i.test(filenameOrPath);
-      const isFileAtt = typeof item.isFileAttachment === 'function' ? item.isFileAttachment() : true;
       isAttachmentPdf = Boolean(
         item.isPDFAttachment?.() ||
         contentType.includes('pdf') ||
-        filenameOrPath.endsWith('.pdf') ||
-        (isFileAtt && !isExplicitNonPdf)
+        filenameOrPath.endsWith('.pdf')
       );
     }
 

@@ -101,9 +101,11 @@ export class KeyboardManager {
 
   public handleDocumentKeyDown(e: KeyboardEvent): void {
     if (e.defaultPrevented) return;
+    if (e.isComposing || e.keyCode === 229) return;
     if (this.context.container && this.context.container.isConnected === false) return;
     const doc = this.context.container?.ownerDocument;
     if (this.isQuickLookOpen(doc)) return;
+    if (doc?.getElementById?.('cover-grid-context-menu')) return;
     const items = this.context.getItems();
     if (items.length === 0) return;
 
@@ -147,8 +149,8 @@ export class KeyboardManager {
     const hasSelectionOrFocus =
       selectionModel.selectedIds.size > 0 || selectionModel.focusedIndex >= 0;
 
-    // 1. Forward Cmd/Ctrl + A (Select All) when grid is visible
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'a') {
+    // 1. Forward Cmd/Ctrl + A (Select All, including Korean/non-Latin IME layouts) when grid is visible
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'a' || e.code === 'KeyA')) {
       if (!inSidePane) {
         this.handleGridKeyDown(e);
       }
@@ -175,22 +177,29 @@ export class KeyboardManager {
       return;
     }
 
-    // 4. Forward Enter / Space to open PDF when a card is selected/focused (unless a button is focused)
+    // 4. Forward Enter / Space to open PDF when a card is selected/focused (unless an interactive control is focused)
     if (e.key === 'Enter' || e.key === ' ' || e.key === 'Space') {
-      const tag = String(target?.tagName || '').toLowerCase();
-      if (!inSidePane && tag !== 'button' && hasSelectionOrFocus) {
+      const isInteractiveControl = Boolean(
+        target?.closest?.(
+          'button, toolbarbutton, a, summary, tab, checkbox, radio, menulist, [role="button"], [role="tab"], [role="menuitem"], [role="link"]'
+        )
+      );
+      if (!inSidePane && !isInteractiveControl && hasSelectionOrFocus) {
         this.handleGridKeyDown(e);
       }
       return;
     }
 
     // 5. Forward number tag keys (0-9) and Quick Copy (Cmd/Ctrl+C) when a card is selected/focused
-    // Matches e.code (Digit0-9, Numpad0-9), e.key, or e.keyCode (48-57, 96-105) to support Korean/international IME layouts
+    // Matches e.code (Digit0-9), e.key, or Numpad0-9 (only when NumLock is active / not Insert or Clear)
+    const isNumpadNonDigit = e.key === 'Insert' || e.key === 'Clear' || e.key === 'Process';
     const isDigitKey =
-      /^[0-9]$/.test(e.key) ||
-      /^(?:Digit|Numpad)([0-9])$/.test(e.code) ||
-      (typeof e.keyCode === 'number' &&
-        ((e.keyCode >= 48 && e.keyCode <= 57) || (e.keyCode >= 96 && e.keyCode <= 105)));
+      !isNumpadNonDigit &&
+      (/^[0-9]$/.test(e.key) ||
+        /^Digit([0-9])$/.test(e.code) ||
+        (/^Numpad([0-9])$/.test(e.code) && e.getModifierState?.('NumLock') !== false) ||
+        (typeof e.keyCode === 'number' &&
+          ((e.keyCode >= 48 && e.keyCode <= 57) || (e.keyCode >= 96 && e.keyCode <= 105))));
     if (isDigitKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       if (!inSidePane && (hasSelectionOrFocus || items.length > 0)) {
         this.handleGridKeyDown(e);
@@ -198,7 +207,7 @@ export class KeyboardManager {
       return;
     }
 
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c') {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key.toLowerCase() === 'c' || e.code === 'KeyC')) {
       if (!inSidePane) {
         const sel = this.context.container?.ownerDocument?.defaultView?.getSelection?.();
         if (!sel || sel.isCollapsed) {
@@ -220,8 +229,10 @@ export class KeyboardManager {
   }
 
   public handleGridKeyDown(e: KeyboardEvent): void {
+    if (e.isComposing || e.keyCode === 229) return;
     const doc = this.context.container?.ownerDocument;
     if (this.isQuickLookOpen(doc)) return;
+    if (doc?.getElementById?.('cover-grid-context-menu')) return;
     const items = this.context.getItems();
     if (items.length === 0) return;
 
@@ -241,8 +252,8 @@ export class KeyboardManager {
       }
     }
 
-    // Cmd/Ctrl + A: Select all items in current grid
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+    // Cmd/Ctrl + A: Select all items in current grid (supports Korean/non-Latin layouts via e.code)
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'a' || e.code === 'KeyA')) {
       e.preventDefault();
       e.stopPropagation();
       selectionModel.selectAll(items);
@@ -251,8 +262,8 @@ export class KeyboardManager {
       return;
     }
 
-    // Cmd/Ctrl + C: Quick Copy citation / bibliography to clipboard
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c') {
+    // Cmd/Ctrl + C: Quick Copy citation / bibliography to clipboard (supports Korean/non-Latin layouts via e.code)
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key.toLowerCase() === 'c' || e.code === 'KeyC')) {
       const targets = items.filter((it) => selectionModel.selectedIds.has(it.id));
       if (
         targets.length === 0 &&
@@ -382,7 +393,13 @@ export class KeyboardManager {
       case '8':
       case '9':
       default: {
-        const numMatch = /^(?:Digit|Numpad)([0-9])$/.exec(e.code) || /^([0-9])$/.exec(e.key);
+        if (e.key === 'Insert' || e.key === 'Clear' || e.key === 'Process') {
+          break;
+        }
+        const digitMatch = /^Digit([0-9])$/.exec(e.code);
+        const numpadMatch =
+          e.getModifierState?.('NumLock') !== false ? /^Numpad([0-9])$/.exec(e.code) : null;
+        const numMatch = digitMatch || numpadMatch || /^([0-9])$/.exec(e.key);
         let pos = numMatch ? parseInt(numMatch[1] || numMatch[0], 10) : NaN;
         if (isNaN(pos) && typeof e.keyCode === 'number') {
           if (e.keyCode >= 48 && e.keyCode <= 57) pos = e.keyCode - 48;

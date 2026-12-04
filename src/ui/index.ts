@@ -271,7 +271,7 @@ export function injectCoverGridUI(win: any) {
     scroller,
     controller,
     cleanup: () => {
-      closeActiveContextMenu();
+      closeActiveContextMenu(win);
       controller.destroy();
       toolbar?.destroy();
       gridEl.remove();
@@ -329,7 +329,7 @@ export function cleanupCoverGridUI(win: any) {
   }
 
   // Step 6: Tear down active context menu, instance controller, legacy tab instance, and clear window references
-  closeActiveContextMenu();
+  closeActiveContextMenu(win);
   doc.getElementById('cover-grid-context-menu')?.remove();
   win.__zoteroCoverGridInstance?.cleanup?.();
   win.__zoteroCoverGridTabInstance?.cleanup?.();

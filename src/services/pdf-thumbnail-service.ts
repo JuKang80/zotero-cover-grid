@@ -306,6 +306,7 @@ interface PdfSessionEntry {
   pdfPath: string;
   sessionKey: string;
   splashEnabled: boolean;
+  hostWin: any;
   pdfjs: any;
   pdfDoc: any;
   loadingTask: any;
@@ -437,17 +438,35 @@ class PdfSessionPool {
     }
   }
 
+  public async evictForWindow(win: any): Promise<void> {
+    if (!win) return;
+    for (const [key, entry] of Array.from(this.sessions.entries())) {
+      if (entry.hostWin === win || entry.hostWin?.closed) {
+        this.sessions.delete(key);
+        if (entry.activeCount > 0) {
+          entry.pendingDestroy = true;
+        } else {
+          await this.destroyEntry(entry);
+        }
+      }
+    }
+  }
+
   public async acquire(pdfPath: string): Promise<PdfSessionEntry> {
     const splashEnabled = isSplashDetectEnabled();
     const sessionKey = `${pdfPath}::${splashEnabled ? 1 : 0}`;
     const existing = this.sessions.get(sessionKey);
     if (existing) {
-      if (existing.reopenPromise) {
-        return existing.reopenPromise;
+      if (existing.hostWin?.closed) {
+        await this.evict(sessionKey);
+      } else {
+        if (existing.reopenPromise) {
+          return existing.reopenPromise;
+        }
+        existing.lastUsed = Date.now();
+        this.scheduleEviction(existing);
+        return existing;
       }
-      existing.lastUsed = Date.now();
-      this.scheduleEviction(existing);
-      return existing;
     }
 
     const inflight = this.pending.get(sessionKey);
@@ -551,6 +570,7 @@ class PdfSessionPool {
         pdfPath,
         sessionKey,
         splashEnabled,
+        hostWin,
         pdfjs,
         pdfDoc,
         loadingTask,
@@ -657,6 +677,10 @@ const pdfSessionPool = new PdfSessionPool();
 
 export async function evictPdfSession(pdfPath: string): Promise<void> {
   await pdfSessionPool.evict(pdfPath);
+}
+
+export async function evictPdfSessionsForWindow(win: any): Promise<void> {
+  await pdfSessionPool.evictForWindow(win);
 }
 
 export async function clearPdfSessionPool(): Promise<void> {

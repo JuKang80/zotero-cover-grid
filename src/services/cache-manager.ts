@@ -29,6 +29,7 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   private pendingPageRenders = new Map<string, Promise<PdfPageRenderResult>>();
   private pageCountMap = new Map<string, { totalPages: number; pageOffset: number }>();
   private refreshGen = new Map<string, number>();
+  private clearGeneration = 0;
   private managedUrls = new Set<string>();
   private liveUrls = new Set<string>();
   private fallbackUrls = new Set<string>();
@@ -281,7 +282,9 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   }
 
   private getCacheIdentity(item: any, attachment?: any) {
-    const key = item.key || String(item.id);
+    const libPrefix = item?.libraryID != null ? `L${item.libraryID}_` : '';
+    const attSuffix = attachment?.key ? `_${attachment.key}` : '';
+    const key = `${libPrefix}${item.key || String(item.id)}${attSuffix}`;
     const mtime = attachment?.mtime || attachment?.dateModified || item?.dateModified || 0;
     const splashEnabled = this.isSplashDetectEnabled();
     const cacheKey = splashEnabled ? `${key}_${mtime}` : `${key}_${mtime}_nosplash`;
@@ -301,7 +304,7 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
     } catch {}
     try {
       const d = item.getField?.('date') || item.year || '';
-      const m = String(d).match(/\b(19|20)\d{2}\b/);
+      const m = String(d).match(/\b\d{4}\b/);
       year = m ? m[0] : String(d);
     } catch {}
     return {
@@ -342,24 +345,10 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
       filenameOrPath = String(pdfPath || '').toLowerCase();
     }
     const contentType = String(attachment?.attachmentContentType || '').toLowerCase();
-    const isExplicitNonPdf =
-      Boolean(
-        attachment?.isSnapshotAttachment?.() ||
-          attachment?.isEPUBAttachment?.() ||
-          attachment?.isImageAttachment?.() ||
-          attachment?.isVideoAttachment?.()
-      ) ||
-      contentType.includes('html') ||
-      contentType.includes('epub') ||
-      contentType.startsWith('image/') ||
-      contentType.startsWith('video/') ||
-      /\.(html?|epub|png|jpe?g|gif|webp|svg|mp4|mov|docx?|xlsx?|pptx?|txt|md|csv|zip)$/i.test(filenameOrPath);
-
     const isPdf = Boolean(
       attachment?.isPDFAttachment?.() ||
         contentType.includes('pdf') ||
-        filenameOrPath.endsWith('.pdf') ||
-        (pdfPath && !isExplicitNonPdf)
+        filenameOrPath.endsWith('.pdf')
     );
 
     return { pdfPath, isPdf };
@@ -414,8 +403,9 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
     }
 
     const gen = this.refreshGen.get(cacheKey) || 0;
+    const clearGen = this.clearGeneration;
     const renderPromise = this.enqueue(async () => {
-      if (signal?.aborted) {
+      if (signal?.aborted || this.clearGeneration !== clearGen) {
         throw new Error('Thumbnail task aborted');
       }
       const cacheDir = await this.ensureCacheDirectory();
@@ -427,6 +417,9 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
           const exists = await IOUtils.exists(diskPath);
           if (exists) {
             const bytes = await IOUtils.read(diskPath);
+            if (signal?.aborted || this.clearGeneration !== clearGen) {
+              throw new Error('Thumbnail task aborted');
+            }
             if (bytes && bytes.length >= 4) {
               const mimeType = this.detectImageMimeType(bytes);
               const blob = new Blob([bytes], { type: mimeType });
@@ -455,8 +448,14 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
 
       if (pdfPath && isPdf) {
         blob = await renderPdfThumbnail(pdfPath, card);
+      } else if (isPdf && !pdfPath) {
+        blob = await generateTypographyFallbackCover(card, 'PDF Not Downloaded');
       } else {
         blob = await generateTypographyFallbackCover(card, 'No PDF Attached');
+      }
+
+      if (this.clearGeneration !== clearGen) {
+        throw new Error('Thumbnail task aborted');
       }
 
       const isFallback = Boolean((blob as any)?.__isFallbackCover);
@@ -473,6 +472,9 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
       }
 
       // 6. Store in memory (track transient/fallback covers separately so they can self-heal without leaking Blob URLs)
+      if (this.clearGeneration !== clearGen) {
+        throw new Error('Thumbnail task aborted');
+      }
       const url = URL.createObjectURL(blob);
       if (!isFallback && !isStale) {
         this.recordLruAccess(cacheKey, url);
@@ -534,9 +536,16 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
     }
 
     const gen = this.refreshGen.get(cacheKey) || 0;
+    const clearGen = this.clearGeneration;
     const renderPromise = this.enqueue(async () => {
+      if (this.clearGeneration !== clearGen) {
+        throw new Error('Thumbnail task aborted');
+      }
       const card = this.buildFallbackCardData(item, cardData);
       const res = await renderPdfPage(pdfPath, logicalPage, { cardData: card });
+      if (this.clearGeneration !== clearGen) {
+        throw new Error('Thumbnail task aborted');
+      }
       const url = URL.createObjectURL(res.blob);
       const isFallback = Boolean((res.blob as any)?.__isFallbackCover) || res.totalPages <= 0;
       const isStale = (this.refreshGen.get(cacheKey) || 0) !== gen;
@@ -670,6 +679,7 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   }
 
   public clearMemoryCache(): void {
+    this.clearGeneration++;
     // Revoke memory URLs
     for (const url of this.memoryCache.values()) {
       this.revokeUrlSafe(url);
@@ -713,8 +723,13 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   public async deleteThumbnail(key: string, mtime: string | number): Promise<void> {
     const cacheKeyPrefix = `${key}_${mtime}`;
     const itemPrefix = `${key}_`;
+    const escapedKey = String(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const libScopedRegex = new RegExp(`^L\\d+_${escapedKey}_`);
     const matchesTarget = (entryKey: string) =>
-      entryKey === key || entryKey === cacheKeyPrefix || entryKey.startsWith(itemPrefix);
+      entryKey === key ||
+      entryKey === cacheKeyPrefix ||
+      entryKey.startsWith(itemPrefix) ||
+      libScopedRegex.test(entryKey);
 
     this.evictMatchingEntries(this.memoryCache, this.lruKeys, matchesTarget);
     this.evictMatchingEntries(this.pageMemoryCache, this.pageLruKeys, matchesTarget);
@@ -732,14 +747,15 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
           await IOUtils.remove(diskPath, { ignoreAbsent: true });
         } catch {}
       }
-      // When mtime is omitted, sweep any cached variants for this item key
+      // When mtime is omitted, sweep any cached variants for this item key (including L{libraryID}_ prefixed files)
       if (mtime === '' && typeof IOUtils.getChildren === 'function') {
         try {
           const safeKey = String(key).replace(/[^a-zA-Z0-9_-]/g, '_');
+          const safeLibRegex = new RegExp(`^(?:L\\d+_)?${safeKey}_`);
           const children: string[] = await IOUtils.getChildren(dir);
           for (const child of children || []) {
             const name = String(child).split(/[\\/]/).pop() || '';
-            if (name.startsWith(`${safeKey}_`)) {
+            if (safeLibRegex.test(name)) {
               try {
                 await IOUtils.remove(child, { ignoreAbsent: true });
               } catch {}

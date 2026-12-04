@@ -39,7 +39,24 @@ export interface SyncToGridOptions {
   getCurrentView?: () => 'list' | 'grid';
 }
 
-let listToGridSyncSeq = 0;
+const listToGridSyncSeqMap = new WeakMap<object, number>();
+let fallbackSyncSeq = 0;
+
+function nextSyncSeq(win: any): number {
+  if (win && typeof win === 'object') {
+    const next = (listToGridSyncSeqMap.get(win) || 0) + 1;
+    listToGridSyncSeqMap.set(win, next);
+    return next;
+  }
+  return ++fallbackSyncSeq;
+}
+
+function getSyncSeq(win: any): number {
+  if (win && typeof win === 'object') {
+    return listToGridSyncSeqMap.get(win) || 0;
+  }
+  return fallbackSyncSeq;
+}
 
 /**
  * Synchronizes selected items from native list view into the Cover Grid scroller,
@@ -48,7 +65,7 @@ let listToGridSyncSeq = 0;
 export function syncListToGrid(options: SyncToGridOptions): number[] {
   const { win, getCurrentView } = options;
   const listSelectedIds = options.selectedIds ?? extractNativeSelectedIds(win);
-  const seq = ++listToGridSyncSeq;
+  const seq = nextSyncSeq(win);
 
   const scroller = win.__zoteroCoverGridInstance?.scroller;
   const controller = win.__zoteroCoverGridInstance?.controller;
@@ -63,7 +80,7 @@ export function syncListToGrid(options: SyncToGridOptions): number[] {
     const res = controller.reloadCurrentCollection();
     if (res && typeof res.then === 'function') {
       res.then(() => {
-        if (seq !== listToGridSyncSeq) return;
+        if (seq !== getSyncSeq(win)) return;
         const isGrid = getCurrentView ? getCurrentView() === 'grid' : true;
         if (!isGrid || listSelectedIds.length === 0 || !scroller?.setSelectedIds) return;
         const currentSelected = scroller.getSelectedIds?.() || [];
@@ -93,7 +110,7 @@ export interface SyncToListOptions {
 export function syncGridToList(options: SyncToListOptions): void {
   const { win, itemsTree, getCurrentView } = options;
   if (!itemsTree) return;
-  listToGridSyncSeq++;
+  nextSyncSeq(win);
 
   const gridSelectedIds = options.selectedIds ?? extractGridSelectedIds(win);
 

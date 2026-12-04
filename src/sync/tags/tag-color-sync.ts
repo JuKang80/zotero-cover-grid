@@ -117,6 +117,12 @@ export class TagColorSync {
     try {
       const zItem = await this.resolveZoteroItem(z, card.id);
       if (!zItem) return;
+      if (
+        zItem.isFeedItem?.() ||
+        (zItem.libraryID != null && z.Libraries?.get?.(zItem.libraryID)?.editable === false)
+      ) {
+        return;
+      }
 
       if (typeof zItem.loadDataType === 'function') {
         try {
@@ -217,6 +223,12 @@ export class TagColorSync {
       for (const c of cards) {
         const zItem = await this.resolveZoteroItem(z, c.id);
         if (!zItem) continue;
+        if (
+          zItem.isFeedItem?.() ||
+          (zItem.libraryID != null && z.Libraries?.get?.(zItem.libraryID)?.editable === false)
+        ) {
+          continue;
+        }
         if (typeof zItem.loadDataType === 'function') {
           try {
             await zItem.loadDataType('tags');

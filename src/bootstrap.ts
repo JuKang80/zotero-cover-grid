@@ -1,6 +1,6 @@
 import { injectCoverGridUI, cleanupCoverGridUI, ensureMainWindowStability } from './ui/index';
 import { thumbnailCacheManager } from './services/cache-manager';
-import { setAddonRootURI, clearPdfSessionPool } from './services/pdf-thumbnail-service';
+import { setAddonRootURI, clearPdfSessionPool, evictPdfSessionsForWindow } from './services/pdf-thumbnail-service';
 
 declare const Cc: any;
 declare const Ci: any;
@@ -202,7 +202,7 @@ async function initWindow(win: any) {
         let attempts = 0;
         const interval = (win.setInterval || setInterval)(() => {
           if (isShutDown || tryInject() || ++attempts >= 30) {
-            clearInterval(interval);
+            (win.clearInterval || clearInterval)(interval);
             resolve();
           }
         }, 15);
@@ -221,6 +221,7 @@ async function initWindow(win: any) {
 
 function destroyWindow(win: any) {
   cleanupCoverGridUI(win);
+  void evictPdfSessionsForWindow(win);
   delete win.__zoteroCoverGridInitialized;
   delete win.__zoteroCoverGridInitializing;
   delete win.__zoteroCoverGridLoadPdfJs;
@@ -448,11 +449,23 @@ export function shutdown(data: any, reason: number) {
     prefObserver = null;
   }
 
-  // 1. Revoke in-memory blob URLs and close shared PDF session pool
+  // 1. Clean all browser windows first so controllers abort in-flight work before cache clear
+  if (typeof Zotero !== 'undefined' && typeof Zotero.getMainWindows === 'function') {
+    for (const win of Zotero.getMainWindows()) {
+      destroyWindow(win);
+    }
+  } else if (typeof Services !== 'undefined' && Services.wm) {
+    const windows = Services.wm.getEnumerator('navigator:browser');
+    while (windows.hasMoreElements()) {
+      destroyWindow(windows.getNext());
+    }
+  }
+
+  // 2. Revoke in-memory blob URLs and close shared PDF session pool
   thumbnailCacheManager.clearMemoryCache();
   void clearPdfSessionPool();
 
-  // 2. Unregister Preference Pane
+  // 3. Unregister Preference Pane
   if (typeof Zotero !== 'undefined' && Zotero.PreferencePanes?.unregister) {
     try {
       Zotero.PreferencePanes.unregister(PREF_PANE_ID);
@@ -461,7 +474,7 @@ export function shutdown(data: any, reason: number) {
     }
   }
 
-  // 3. Restore original Zotero.File.getContentsFromURL to prevent monkeypatch leak
+  // 4. Restore original Zotero.File.getContentsFromURL to prevent monkeypatch leak
   if (origGetContents && typeof Zotero !== 'undefined' && Zotero.File) {
     try {
       Zotero.File.getContentsFromURL = origGetContents;
@@ -472,22 +485,10 @@ export function shutdown(data: any, reason: number) {
     }
   }
 
-  // 4. Remove window listener
+  // 5. Remove window listener
   if (windowListener && typeof Services !== 'undefined' && Services.wm) {
     Services.wm.removeListener(windowListener);
     windowListener = null;
-  }
-
-  // 5. Clean all browser windows
-  if (typeof Zotero !== 'undefined' && typeof Zotero.getMainWindows === 'function') {
-    for (const win of Zotero.getMainWindows()) {
-      destroyWindow(win);
-    }
-  } else if (typeof Services !== 'undefined' && Services.wm) {
-    const windows = Services.wm.getEnumerator('navigator:browser');
-    while (windows.hasMoreElements()) {
-      destroyWindow(windows.getNext());
-    }
   }
 }
 

@@ -8,6 +8,7 @@ import {
   syncListToGrid,
   syncGridToList
 } from './toolbar/view-state-sync';
+import { closeActiveContextMenu } from './context-menu';
 
 export {
   extractNativeSelectedIds,
@@ -213,6 +214,10 @@ export function injectToolbarControls(win: any): ToolbarController | null {
       // Sync selected items & scroll position into grid (both immediately and after async reload settles)
       syncListToGrid({ win, selectedIds: listSelectedIds, getCurrentView: () => currentView });
     } else {
+      // Dismiss any open Quick Look modal or context menu when leaving Grid View
+      win.__zoteroCoverGridInstance?.controller?.closeQuickLook?.();
+      closeActiveContextMenu(win);
+
       // Capture currently selected item IDs from Cover Grid before switching back to list view
       const gridSelectedIds = extractGridSelectedIds(win);
 

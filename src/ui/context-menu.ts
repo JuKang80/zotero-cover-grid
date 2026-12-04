@@ -37,7 +37,10 @@ const LABELS = {
 let activeMenuEl: HTMLElement | null = null;
 let activeCleanup: (() => void) | null = null;
 
-export function closeActiveContextMenu() {
+export function closeActiveContextMenu(win?: any) {
+  if (win?.document && activeMenuEl && activeMenuEl.ownerDocument !== win.document) {
+    return;
+  }
   if (activeCleanup) {
     activeCleanup();
     activeCleanup = null;

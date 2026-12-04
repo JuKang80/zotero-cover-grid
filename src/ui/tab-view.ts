@@ -398,13 +398,7 @@ export function openCoverGridTab(win: any) {
   container.onTabSelectionChanged = (selected: boolean) => {
     if (selected) {
       hideTabCover();
-      try {
-        const zp = win.ZoteroPane || (typeof ZoteroPane !== 'undefined' ? ZoteroPane : null);
-        const cols = zp?.getSelectedCollections ? zp.getSelectedCollections() : (zp?.getSelectedCollection ? [zp.getSelectedCollection()] : []);
-        colBadge.textContent = cols?.[0]?.name || 'My Library';
-      } catch {
-        // Ignore
-      }
+      colBadge.textContent = controller.getCurrentCollectionName();
       controller.reloadCurrentCollection();
     }
   };
@@ -421,6 +415,7 @@ export function openCoverGridTab(win: any) {
     controller.handleSearchInput((e.target as HTMLInputElement).value || '');
   });
   searchInput.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       searchInput.value = '';
       controller.handleSearchInput('', true);
@@ -443,13 +438,7 @@ export function openCoverGridTab(win: any) {
 
   // Wire refresh button
   refreshBtn.addEventListener('click', () => {
-    try {
-      const zp = win.ZoteroPane || (typeof ZoteroPane !== 'undefined' ? ZoteroPane : null);
-      const cols = zp?.getSelectedCollections ? zp.getSelectedCollections() : (zp?.getSelectedCollection ? [zp.getSelectedCollection()] : []);
-      colBadge.textContent = cols?.[0]?.name || 'My Library';
-    } catch {
-      // Ignore
-    }
+    colBadge.textContent = controller.getCurrentCollectionName();
     controller.reloadCurrentCollection();
   });
 

@@ -58,7 +58,7 @@ export function parseStandaloneNote(item: any): StandaloneNoteData {
 
   let noteTitle = '';
   try {
-    noteTitle = item.getNoteTitle?.() || '';
+    noteTitle = String(item.getNoteTitle?.() || '').trim();
   } catch {
     noteTitle = '';
   }

@@ -32,8 +32,10 @@ export class WindowCoverGridController {
   private activePreviewCard: PaperCardData | null = null;
   private activePreviewItemId: number | null = null;
   private activePreviewPage = 1;
+  private lastRenderedPreviewPage = 1;
   private activePreviewTotalPages = 0;
   private previewSeq = 0;
+  private quickLookOpenSeq = 0;
   private quickLookModal: QuickLookModal | null = null;
   private thumbnailBatchTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -225,31 +227,11 @@ export class WindowCoverGridController {
       } catch {}
     }
     const contentType = String(attachment?.attachmentContentType || '').toLowerCase();
-    const isExplicitNonPdf =
-      Boolean(
-        attachment?.isSnapshotAttachment?.() ||
-        attachment?.isEPUBAttachment?.() ||
-        attachment?.isImageAttachment?.() ||
-        attachment?.isVideoAttachment?.() ||
-        attachment?.attachmentLinkMode === 3 // LINK_MODE_LINKED_URL
-      ) ||
-      contentType.includes('html') ||
-      contentType.includes('epub') ||
-      contentType.startsWith('image/') ||
-      contentType.startsWith('video/') ||
-      /\.(html?|epub|png|jpe?g|gif|webp|svg|mp4|mov|docx?|xlsx?|pptx?|txt|md|csv|zip)$/i.test(filenameOrPath);
-
-    const isFileAtt =
-      typeof attachment?.isFileAttachment === 'function'
-        ? attachment.isFileAttachment()
-        : Boolean(attachment);
-
     const isPdf = Boolean(
       attachment &&
       (attachment?.isPDFAttachment?.() ||
         contentType.includes('pdf') ||
-        filenameOrPath.endsWith('.pdf') ||
-        (isFileAtt && !isExplicitNonPdf))
+        filenameOrPath.endsWith('.pdf'))
     );
 
     return { zItem, attachment, isPdf };
@@ -361,7 +343,13 @@ export class WindowCoverGridController {
     this.activePreviewItemId = null;
     this.activePreviewCard = null;
     this.activePreviewPage = 1;
+    this.lastRenderedPreviewPage = 1;
     this.activePreviewTotalPages = 0;
+  }
+
+  public closeQuickLook(): void {
+    this.quickLookOpenSeq++;
+    this.quickLookModal?.close();
   }
 
   public async handleSelectionChange(selectedItems: PaperCardData[]): Promise<void> {
@@ -516,6 +504,7 @@ export class WindowCoverGridController {
       if (targetEl) {
         // Keep card.coverThumbnailUrl untouched as Page 1 for instant reset
         updatePaperCardThumbnail(targetEl, res.url);
+        this.lastRenderedPreviewPage = this.activePreviewPage;
         updatePaperCardPagePill(targetEl, {
           visible: true,
           currentPage: this.activePreviewPage,
@@ -525,12 +514,12 @@ export class WindowCoverGridController {
       }
     } catch {
       if (seq === this.previewSeq && this.activePreviewItemId === card.id) {
-        this.activePreviewPage = prevPage;
+        this.activePreviewPage = this.lastRenderedPreviewPage;
         const targetEl = this.scroller?.getCardElement(card.id);
         if (targetEl) {
           updatePaperCardPagePill(targetEl, {
             visible: true,
-            currentPage: prevPage,
+            currentPage: this.lastRenderedPreviewPage,
             totalPages: this.activePreviewTotalPages || total,
             loading: false
           });
@@ -544,18 +533,24 @@ export class WindowCoverGridController {
       return;
     }
 
+    const qlSeq = ++this.quickLookOpenSeq;
     if (this.activePreviewItemId !== card.id) {
       await this.handleSelectionChange([card]);
-      if (this.isDestroyed || this.activePreviewItemId !== card.id) return;
+      if (this.isDestroyed || qlSeq !== this.quickLookOpenSeq || this.activePreviewItemId !== card.id) return;
     }
 
     const openSeq = this.previewSeq;
     const resolved = await this.resolvePdfAttachment(card);
-    if (this.isDestroyed || openSeq !== this.previewSeq || this.activePreviewItemId !== card.id) return;
+    if (this.isDestroyed || qlSeq !== this.quickLookOpenSeq || openSeq !== this.previewSeq || this.activePreviewItemId !== card.id) return;
     if (!resolved || !resolved.attachment || !resolved.isPdf) return;
 
     const pageInfo = await thumbnailCacheManager.getPdfPageCount(resolved.zItem, resolved.attachment);
-    if (this.isDestroyed || openSeq !== this.previewSeq || this.activePreviewItemId !== card.id) return;
+    if (this.isDestroyed || qlSeq !== this.quickLookOpenSeq || openSeq !== this.previewSeq || this.activePreviewItemId !== card.id) return;
+    const doc = this.win?.document;
+    const gridEl = doc?.getElementById?.('zotero-cover-grid');
+    if (gridEl && (gridEl.hidden || gridEl.style?.display === 'none')) return;
+    const tabs = this.win?.Zotero_Tabs;
+    if (tabs?.selectedID && tabs.selectedID !== 'zotero-pane') return;
     const totalPages = pageInfo.totalPages || this.activePreviewTotalPages || 1;
     const initialPage = this.activePreviewItemId === card.id ? this.activePreviewPage : 1;
 
@@ -646,16 +641,21 @@ export class WindowCoverGridController {
   }
 
   public async regenerateCover(card: PaperCardData): Promise<void> {
+    if (this.isDestroyed) return;
     try {
       const resolved = await this.resolvePdfAttachment(card);
+      if (this.isDestroyed) return;
+      const regenSeq = this.activePreviewItemId === card.id ? ++this.previewSeq : this.previewSeq;
       if (this.activePreviewItemId === card.id) {
         this.activePreviewPage = 1;
+        this.lastRenderedPreviewPage = 1;
       }
       if (resolved && resolved.attachment && resolved.isPdf) {
         const url = await thumbnailCacheManager.refreshThumbnail(resolved.zItem, resolved.attachment, card);
+        if (this.isDestroyed) return;
         card.coverThumbnailUrl = url;
         const cardEl = this.scroller?.getCardElement(card.id);
-        if (cardEl) {
+        if (cardEl && (this.activePreviewItemId !== card.id || regenSeq === this.previewSeq)) {
           updatePaperCardThumbnail(cardEl, url);
           if (this.activePreviewItemId === card.id) {
             updatePaperCardPagePill(cardEl, {
@@ -668,6 +668,7 @@ export class WindowCoverGridController {
         return;
       }
       await thumbnailCacheManager.deleteThumbnail(card.key, '');
+      if (this.isDestroyed) return;
       card.coverThumbnailUrl = undefined;
       card.hasPdf = false;
       const cardEl = this.scroller?.getCardElement(card.id);

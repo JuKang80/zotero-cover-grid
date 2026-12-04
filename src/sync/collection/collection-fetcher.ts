@@ -189,10 +189,8 @@ export async function getCollectionItemsRecursively(col: any, z?: any): Promise<
             descendantColIDs.add(cid);
             if (typeof child === 'object' && child) {
               descendantColObjects.push(child);
+              await traverseDirect(child);
             }
-          }
-          if (typeof child === 'object' && child) {
-            await traverseDirect(child);
           }
         }
       }
@@ -456,7 +454,7 @@ export class CollectionFetcher {
           try {
             const searchObj = treeRow.getSearchObject?.() || treeRow.ref || zp?.getSelectedSavedSearch?.();
             if (searchObj && typeof searchObj.search === 'function') {
-              const searchIds = await searchObj.search(true);
+              const searchIds = await searchObj.search();
               if (Array.isArray(searchIds)) {
                 collectionChecked = true;
                 rawItems = searchIds;
@@ -483,22 +481,40 @@ export class CollectionFetcher {
         }
 
         // 4. treeRow is Unfiled
-        if ((rawItems == null || rawItems.length === 0) && (treeRow.isUnfiled?.() || treeRow.type === 'unfiled')) {
+        if (!collectionChecked && (treeRow.isUnfiled?.() || treeRow.type === 'unfiled')) {
+          collectionChecked = true;
+          rawItems = [];
           try {
             const libraryID = zp?.getSelectedLibraryID?.() || z?.Libraries?.userLibraryID;
             if (z?.Items?.getUnfiled) {
-              collectionChecked = true;
               rawItems = await z.Items.getUnfiled(libraryID, true);
+            } else if (z?.Search) {
+              const s = new z.Search();
+              s.libraryID = libraryID;
+              s.addCondition('unfiled', 'true');
+              s.addCondition('noChildren', 'true');
+              const ids = await s.search();
+              rawItems = Array.isArray(ids) ? ids : [];
             }
           } catch {}
         }
 
         // 5. treeRow is Duplicates
-        if ((rawItems == null || rawItems.length === 0) && (treeRow.isDuplicates?.() || treeRow.type === 'duplicates')) {
+        if (!collectionChecked && (treeRow.isDuplicates?.() || treeRow.type === 'duplicates')) {
+          collectionChecked = true;
+          rawItems = [];
           try {
             const libraryID = zp?.getSelectedLibraryID?.() || z?.Libraries?.userLibraryID;
-            collectionChecked = true;
-            rawItems = zp?.getDuplicates ? zp.getDuplicates() : (z?.Duplicates?.getAsync ? await z.Duplicates.getAsync(libraryID) : []);
+            if (typeof zp?.getDuplicates === 'function') {
+              rawItems = zp.getDuplicates();
+            } else if (typeof z?.Duplicates === 'function') {
+              const dup = new z.Duplicates(libraryID);
+              const searchObj = dup?.getSearchObject?.();
+              const ids = searchObj && typeof searchObj.search === 'function' ? await searchObj.search() : [];
+              rawItems = Array.isArray(ids) ? ids : [];
+            } else if (z?.Duplicates?.getAsync) {
+              rawItems = await z.Duplicates.getAsync(libraryID);
+            }
           } catch {}
         }
 
@@ -580,11 +596,11 @@ export class CollectionFetcher {
       }
 
       // Step E: Priority 5 - Saved search fallback (Smart Collection)
-      if (rawItems == null || rawItems.length === 0) {
+      if (!collectionChecked && (rawItems == null || rawItems.length === 0)) {
         const savedSearch = zp?.getSelectedSavedSearch?.();
         if (savedSearch && typeof savedSearch.search === 'function') {
           try {
-            const searchItemIDs = await savedSearch.search(true);
+            const searchItemIDs = await savedSearch.search();
             if (Array.isArray(searchItemIDs)) {
               collectionChecked = true;
               rawItems = z?.Items?.getAsync ? await z.Items.getAsync(searchItemIDs) : searchItemIDs;
@@ -744,10 +760,18 @@ export class CollectionFetcher {
 
       const hasParentInList = Boolean(parentId && candidateIdSet.has(parentId));
 
-      // Attachments: Child attachments (belonging to another item in the collection) are excluded,
-      // but top-level standalone PDF attachments (e.g. legacy/scanned papers, imported PDFs) are ALWAYS displayed
+      // Attachments: Child attachments whose parent is in the list (or exists live in Zotero) are excluded outside Trash,
+      // while top-level standalone PDFs and orphaned legacy PDFs (missing/deleted parent) are displayed
       if (typeof it.isAttachment === 'function' && it.isAttachment()) {
         if (hasParentInList) return false;
+        if (!isTrashView && parentId && z?.Items?.get) {
+          try {
+            const parentItem = z.Items.get(parentId);
+            if (parentItem && typeof parentItem === 'object' && parentItem.deleted !== true) {
+              return false;
+            }
+          } catch {}
+        }
         return Boolean(it.id);
       }
 

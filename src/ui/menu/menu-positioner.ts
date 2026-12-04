@@ -106,6 +106,7 @@ export function attachMenuDismissListeners(options: DismissListenersOptions): ()
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault?.();
       e.stopPropagation?.();
@@ -122,11 +123,16 @@ export function attachMenuDismissListeners(options: DismissListenersOptions): ()
     onClose();
   };
 
+  const handleWindowBlur = () => {
+    onClose();
+  };
+
   win?.addEventListener?.('mousedown', handleOutsideMouseDown, true);
   win?.addEventListener?.('click', handleOutsideClick, true);
   win?.addEventListener?.('keydown', handleKeyDown, true);
   win?.addEventListener?.('scroll', handleScroll, true);
   win?.addEventListener?.('resize', handleResize);
+  win?.addEventListener?.('blur', handleWindowBlur);
 
   return () => {
     win?.removeEventListener?.('mousedown', handleOutsideMouseDown, true);
@@ -134,5 +140,6 @@ export function attachMenuDismissListeners(options: DismissListenersOptions): ()
     win?.removeEventListener?.('keydown', handleKeyDown, true);
     win?.removeEventListener?.('scroll', handleScroll, true);
     win?.removeEventListener?.('resize', handleResize);
+    win?.removeEventListener?.('blur', handleWindowBlur);
   };
 }

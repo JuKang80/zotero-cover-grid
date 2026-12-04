@@ -1,5 +1,6 @@
 import { PaperCardData } from '../../types';
 import { extractPaperCardData } from '../../utils/apa-formatter';
+import { closeActiveContextMenu } from '../../ui/context-menu';
 
 declare const Zotero: any;
 
@@ -40,6 +41,9 @@ export class NotifierHandler {
       const tabId = Array.isArray(ids) && ids.length > 0 ? String(ids[0]) : '';
       if (tabId === 'zotero-cover-grid-tab') {
         this.options.onReload();
+      } else if (tabId && tabId !== 'zotero-pane') {
+        this.options.win?.__zoteroCoverGridInstance?.controller?.closeQuickLook?.();
+        closeActiveContextMenu(this.options.win);
       }
       return;
     }
