@@ -480,4 +480,134 @@ describe('CollectionFetcher & Hidden Table Parity', () => {
     expect(orphanCard?.title).toBe('Learning and memorization of classifications');
     expect(orphanCard?.hasPdf).toBe(true);
   });
+
+  it('uses ZoteroPane.itemsView as primary source of truth (exact membership & sort order) and excludes ghost items', async () => {
+    const itemP = { id: 10, isRegularItem: () => true, getField: (f: string) => (f === 'title' ? 'Predictive spatial working memory' : '2010') };
+    const itemT = { id: 11, isRegularItem: () => true, getField: (f: string) => (f === 'title' ? 'Testing assumptions of statistical learning' : '2009') };
+    const itemGuide = { id: 12, isRegularItem: () => false, isAttachment: () => true, parentItemID: null, getField: (f: string) => (f === 'title' ? '스터디 서식 가이드' : '') };
+    const ghostItem = { id: 99, isRegularItem: () => true, getField: (f: string) => (f === 'title' ? 'Category Learning Selectively Enhances' : '2024') };
+
+    const mockCol = {
+      id: 42,
+      name: '신입생 스터디',
+      libraryID: 1,
+      _childItems: new Set([11, 12, 10, 99]),
+      getChildItems: vi.fn((asIDs) => (asIDs ? [11, 12, 10, 99] : [itemT, itemGuide, itemP, ghostItem]))
+    };
+
+    const mockWin = {
+      ZoteroPane: {
+        itemsView: {
+          _collectionTreeRow: { id: 'C42', ref: { id: 42 } },
+          rowCount: 3,
+          getSortedItems: vi.fn(() => [itemP, itemT, itemGuide])
+        },
+        getSelectedCollections: vi.fn(() => [mockCol]),
+        getSelectedCollection: vi.fn(() => mockCol)
+      },
+      Zotero: {
+        Items: {
+          getAsync: vi.fn(async (ids: number[]) =>
+            ids.map((id) => [itemP, itemT, itemGuide, ghostItem].find((it) => it.id === id)).filter(Boolean)
+          ),
+          get: vi.fn((id: number) => [itemP, itemT, itemGuide, ghostItem].find((it) => it.id === id))
+        }
+      }
+    };
+
+    const fetcher = new CollectionFetcher(mockWin);
+    const result = await fetcher.fetchCollectionItems(new AbortController().signal);
+
+    // Exact native itemsView membership and Title sort order; ghost item 99 is excluded
+    expect(result.map((r) => r.id)).toEqual([10, 11, 12]);
+  });
+
+  it('ignores stale itemsView when _collectionTreeRow points to a different collection during switch', async () => {
+    const oldItem = { id: 1, isRegularItem: () => true, getField: (f: string) => (f === 'title' ? 'Old Collection Item' : '') };
+    const newItem = { id: 2, isRegularItem: () => true, getField: (f: string) => (f === 'title' ? 'New Collection Item' : '') };
+
+    const newCol = {
+      id: 200,
+      name: 'New Folder',
+      libraryID: 1,
+      getChildItems: vi.fn((asIDs) => (asIDs ? [2] : [newItem]))
+    };
+
+    const mockWin = {
+      ZoteroPane: {
+        itemsView: {
+          _collectionTreeRow: { id: 'C100', ref: { id: 100 } },
+          rowCount: 1,
+          getSortedItems: vi.fn(() => [oldItem])
+        },
+        getSelectedCollections: vi.fn(() => [newCol]),
+        getSelectedCollection: vi.fn(() => newCol)
+      },
+      Zotero: {
+        Items: {
+          getAsync: vi.fn(async () => [newItem]),
+          get: vi.fn((id: number) => (id === 2 ? newItem : oldItem))
+        }
+      }
+    };
+
+    const fetcher = new CollectionFetcher(mockWin);
+    const result = await fetcher.fetchCollectionItems(new AbortController().signal);
+
+    expect(result.map((r) => r.id)).toEqual([2]);
+  });
+
+  it('treats SQLite collectionItems as authoritative over stale _childItems when itemsView is empty', async () => {
+    const realItem = { id: 10, isRegularItem: () => true, getField: (f: string) => (f === 'title' ? 'Real Paper' : '') };
+    const staleGhost = { id: 99, isRegularItem: () => true, getField: (f: string) => (f === 'title' ? 'Removed Ghost Paper' : '') };
+
+    const mockCol = {
+      id: 42,
+      name: '신입생 스터디',
+      libraryID: 1,
+      _childItems: new Set([10, 99]),
+      getChildItems: vi.fn((asIDs) => (asIDs ? [10, 99] : [realItem, staleGhost]))
+    };
+
+    const mockWin = {
+      ZoteroPane: {
+        itemsView: { rowCount: 0, getSortedItems: vi.fn(() => []) },
+        getSelectedCollections: vi.fn(() => [mockCol]),
+        getSelectedCollection: vi.fn(() => mockCol)
+      },
+      Zotero: {
+        DB: {
+          columnQueryAsync: vi.fn(async () => [10])
+        },
+        Items: {
+          getAsync: vi.fn(async (ids: number[]) => ids.map((id) => (id === 10 ? realItem : staleGhost))),
+          get: vi.fn((id: number) => (id === 10 ? realItem : staleGhost))
+        }
+      }
+    };
+
+    const fetcher = new CollectionFetcher(mockWin);
+    const result = await fetcher.fetchCollectionItems(new AbortController().signal);
+
+    expect(result.map((r) => r.id)).toEqual([10]);
+  });
+
+  it('defaults recursiveCollections to false when Zotero.Prefs is unset', async () => {
+    const subCol = {
+      id: 501,
+      name: 'Sub',
+      getChildItems: vi.fn(() => [201]),
+      getChildCollections: vi.fn(() => [])
+    };
+    const parentCol = {
+      id: 500,
+      name: 'Parent',
+      libraryID: 1,
+      getChildItems: vi.fn(() => [101]),
+      getChildCollections: vi.fn(() => [subCol])
+    };
+
+    const ids = await getCollectionItemIDsRecursively(parentCol, {});
+    expect(ids).toEqual([101]);
+  });
 });

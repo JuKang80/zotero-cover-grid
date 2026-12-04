@@ -6,17 +6,22 @@ declare const ZoteroPane: any;
 
 /**
  * Recursively retrieves all items and item IDs for a collection and its subcollections,
- * respecting Zotero's recursiveCollections preference (default: true).
+ * respecting Zotero's recursiveCollections preference (default: false).
  */
 export async function getCollectionItemsRecursively(col: any, z?: any): Promise<{ ids: number[]; items: any[] }> {
   const itemIDs = new Set<number>();
   const itemsList: any[] = [];
   const visitedCols = new Set<number>();
 
-  const recursive =
-    z?.Prefs?.get?.('extensions.zotero.recursiveCollections') ??
-    z?.Prefs?.get?.('recursiveCollections') ??
-    true;
+  let recursive = false;
+  try {
+    const prefVal =
+      z?.Prefs?.get?.('recursiveCollections') ??
+      z?.Prefs?.get?.('extensions.zotero.recursiveCollections', true);
+    if (typeof prefVal === 'boolean') {
+      recursive = prefVal;
+    }
+  } catch {}
 
   // Helper to extract items from a single collection
   async function fetchItemsFromCol(targetCol: any) {
@@ -31,6 +36,29 @@ export async function getCollectionItemsRecursively(col: any, z?: any): Promise<
       }
     } catch {}
 
+    // Direct DB query via collectionItems table (100% native SQLite truth, excluding soft-deleted/trashed items).
+    // When SQLite succeeds, treat it as authoritative so stale in-memory _childItems cannot resurrect removed items.
+    let loadedFromDb = false;
+    if (targetCol?.id != null && typeof z?.DB?.columnQueryAsync === 'function') {
+      try {
+        const dbIds = await z.DB.columnQueryAsync(
+          'SELECT itemID FROM collectionItems WHERE collectionID = ? AND itemID NOT IN (SELECT itemID FROM deletedItems)',
+          [Number(targetCol.id)]
+        );
+        if (Array.isArray(dbIds)) {
+          loadedFromDb = true;
+          for (const did of dbIds) {
+            if (did != null && !isNaN(Number(did))) itemIDs.add(Number(did));
+          }
+        }
+      } catch {}
+    }
+
+    if (loadedFromDb) {
+      return;
+    }
+
+    // Fallback when SQLite DB is unavailable (e.g. unit tests or non-DB environments):
     // Direct inspection of Zotero internal _childItems Set<number> prevents losing unloaded items
     // when targetCol.getChildItems(true) maps unloaded ChildObjects.get(id) -> false -> false.id (undefined)
     try {
@@ -43,21 +71,6 @@ export async function getCollectionItemsRecursively(col: any, z?: any): Promise<
         }
       }
     } catch {}
-
-    // Direct DB query via collectionItems table (100% native SQLite truth, excluding soft-deleted/trashed items)
-    if (targetCol?.id != null && typeof z?.DB?.columnQueryAsync === 'function') {
-      try {
-        const dbIds = await z.DB.columnQueryAsync(
-          'SELECT itemID FROM collectionItems WHERE collectionID = ? AND itemID NOT IN (SELECT itemID FROM deletedItems)',
-          [Number(targetCol.id)]
-        );
-        if (Array.isArray(dbIds)) {
-          for (const did of dbIds) {
-            if (did != null && !isNaN(Number(did))) itemIDs.add(Number(did));
-          }
-        }
-      } catch {}
-    }
 
     if (typeof targetCol.getChildItems === 'function') {
       try {
@@ -343,8 +356,123 @@ export class CollectionFetcher {
         }
       }
 
-      // Step A: Priority 1 - If a collection is selected or Cover Grid is active, fetch from collection (+ subcollections)
-      if (candidateCols.length > 0) {
+      // Detect whether Zotero's native search box or tag selector currently filters itemsView
+      const hasActiveUiFilter = (() => {
+        try {
+          const searchBox: any =
+            doc?.getElementById?.('zotero-tb-search') ||
+            doc?.getElementById?.('zotero-search-box') ||
+            doc?.querySelector?.('quick-search-textbox');
+          const searchInput =
+            searchBox?.inputField ||
+            searchBox?.searchTextbox?.inputField ||
+            searchBox?.querySelector?.('input') ||
+            searchBox;
+          const searchVal = String(searchInput?.value ?? searchBox?.value ?? '').trim();
+          if (searchVal.length > 0) return true;
+
+          const tagSelector: any =
+            zp?.tagSelector ||
+            doc?.getElementById?.('zotero-tag-selector') ||
+            doc?.querySelector?.('tag-selector');
+          const rawTags =
+            tagSelector?.selectedTags ||
+            tagSelector?.selection ||
+            (typeof tagSelector?.getSelectedTags === 'function' ? tagSelector.getSelectedTags() : null);
+          if (rawTags && typeof rawTags[Symbol.iterator] === 'function') {
+            for (const _ of rawTags) return true;
+          }
+          if (typeof tagSelector?.querySelectorAll === 'function') {
+            const selectedNodes = tagSelector.querySelectorAll(
+              '.tag-selector-item.selected, [aria-selected="true"], .selected[data-tag]'
+            );
+            if (selectedNodes && selectedNodes.length > 0) return true;
+          }
+        } catch {}
+        return false;
+      })();
+
+      // Helper to read items directly from ZoteroPane.itemsView in exact native sort order
+      const readNativeItemsView = async (): Promise<any[] | null> => {
+        const iv = zp?.itemsView;
+        if (!iv) return null;
+
+        // Guard against stale itemsView mid-transition when switching collections or special rows
+        if (iv._collectionTreeRow) {
+          const ivRow = iv._collectionTreeRow;
+          if (candidateCols.length > 0) {
+            const ivColId = ivRow.ref?.id ?? (typeof ivRow.id === 'string' && ivRow.id.startsWith('C') ? ivRow.id.slice(1) : ivRow.id);
+            if (ivColId != null && !candidateCols.some((c) => String(c.id) === String(ivColId))) {
+              return null;
+            }
+          } else if (treeRow && ivRow.id != null && treeRow.id != null && String(ivRow.id) !== String(treeRow.id)) {
+            return null;
+          }
+        }
+
+        // Prefer getSortedItems() for exact top-level items in native sort order
+        if (typeof iv.getSortedItems === 'function') {
+          try {
+            const sorted = iv.getSortedItems();
+            if (Array.isArray(sorted) && sorted.length > 0) {
+              return sorted;
+            }
+          } catch {}
+        }
+
+        // Fallback to rowCount + getRow(i)
+        if (typeof iv.rowCount === 'number' && iv.rowCount > 0 && typeof iv.getRow === 'function') {
+          try {
+            const count = iv.rowCount;
+            const ids: number[] = [];
+            const seen = new Set<number>();
+            for (let i = 0; i < count; i++) {
+              const r = iv.getRow(i);
+              const id = typeof r === 'object' && r ? (r.id || r.itemID || r.ref?.id || r.item?.id) : r;
+              const numId = Number(id);
+              if (Number.isFinite(numId) && numId > 0 && !seen.has(numId)) {
+                seen.add(numId);
+                ids.push(numId);
+              }
+            }
+            if (ids.length > 0) {
+              if (z?.Items?.getAsync) {
+                const loaded = await z.Items.getAsync(ids);
+                if (Array.isArray(loaded) && loaded.length > 0) {
+                  // Preserve exact itemsView row order
+                  const byId = new Map<number, any>();
+                  for (const it of loaded) {
+                    if (it?.id != null) byId.set(Number(it.id), it);
+                  }
+                  return ids.map((id) => byId.get(id)).filter(Boolean);
+                }
+              }
+              if (z?.Items?.get) {
+                return ids.map((id) => {
+                  try { return z.Items.get(id); } catch { return null; }
+                }).filter(Boolean);
+              }
+              return ids;
+            }
+          } catch {}
+        }
+        return null;
+      };
+
+      isTrashView = Boolean(treeRow && (treeRow.isTrash?.() || treeRow.type === 'trash'));
+
+      // Step A0: Primary source of truth — when Zotero's native itemsView is populated and unfiltered,
+      // use it directly so Grid View matches List View's exact item membership and sort order.
+      if (!hasActiveUiFilter && !isTrashView) {
+        const nativeViewItems = await readNativeItemsView();
+        if (Array.isArray(nativeViewItems) && nativeViewItems.length > 0) {
+          collectionChecked = true;
+          rawItems = nativeViewItems;
+        }
+      }
+
+      // Step A: Fallback for collections when itemsView is hidden/empty (rowCount 0) or UI-filtered
+      if (!collectionChecked && candidateCols.length > 0) {
         collectionChecked = true;
         const allColItemIDs = new Set<number>();
         const allColObjects: any[] = [];
@@ -354,14 +482,14 @@ export class CollectionFetcher {
           for (const id of collected.ids) allColItemIDs.add(id);
           for (const it of collected.items) allColObjects.push(it);
 
-          // Supplement with treeRow.getItems() if treeRow matches this collection (ensures 100% parity with Zotero's native list view)
+          // Only supplement with treeRow.getItems() when collection query returned nothing
           const isTreeRowMatching =
             treeRow &&
             (String(treeRow.ref?.id) === String(col.id) ||
               String(treeRow.id) === String(col.id) ||
               String(treeRow.id) === `C${col.id}` ||
               treeRow.name === col.name);
-          if (isTreeRowMatching && typeof treeRow.getItems === 'function') {
+          if (collected.ids.length === 0 && collected.items.length === 0 && isTreeRowMatching && typeof treeRow.getItems === 'function') {
             try {
               let rowItems = treeRow.getItems({ unfiltered: true });
               if (rowItems instanceof Promise) rowItems = await rowItems;
@@ -435,7 +563,6 @@ export class CollectionFetcher {
       }
 
       // Step B: Priority 2 - Special treeRow handling (Search, Trash, Unfiled, Duplicates, Virtual rows)
-      isTrashView = Boolean(treeRow && (treeRow.isTrash?.() || treeRow.type === 'trash'));
       if ((rawItems == null || rawItems.length === 0) && !collectionChecked && treeRow) {
         // 1. treeRow.getItems() (e.g. Recently Read, My Publications, Feeds, empty Trash/Unfiled)
         if (typeof treeRow.getItems === 'function') {
@@ -742,8 +869,10 @@ export class CollectionFetcher {
       if (!it) return false;
 
       // Exclude soft-deleted (trashed) items everywhere except inside Trash view
-      if (!isTrashView && it.deleted === true) return false;
-      if (isTrashView && it.deleted === false) return false;
+      const isDeleted =
+        Boolean(it.deleted) || (typeof it.isDeleted === 'function' && Boolean(it.isDeleted()));
+      if (!isTrashView && isDeleted) return false;
+      if (isTrashView && !isDeleted) return false;
 
       // Annotations are never standalone paper cards
       if (typeof it.isAnnotation === 'function' && it.isAnnotation()) return false;
