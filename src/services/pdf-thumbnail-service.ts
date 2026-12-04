@@ -304,6 +304,8 @@ async function renderPdfPageToCanvas(
 
 interface PdfSessionEntry {
   pdfPath: string;
+  sessionKey: string;
+  splashEnabled: boolean;
   pdfjs: any;
   pdfDoc: any;
   loadingTask: any;
@@ -331,7 +333,7 @@ class PdfSessionPool {
       clearTimeout(entry.timer);
     }
     entry.timer = setTimeout(() => {
-      void this.evict(entry.pdfPath);
+      void this.evict(entry.sessionKey);
     }, SESSION_IDLE_MS);
   }
 
@@ -388,15 +390,28 @@ class PdfSessionPool {
     }
   }
 
-  public async evict(pdfPath: string): Promise<void> {
-    const entry = this.sessions.get(pdfPath);
-    if (!entry) return;
-    this.sessions.delete(pdfPath);
-    if (entry.activeCount > 0) {
-      entry.pendingDestroy = true;
+  public async evict(pdfPathOrKey: string): Promise<void> {
+    const direct = this.sessions.get(pdfPathOrKey);
+    if (direct) {
+      this.sessions.delete(pdfPathOrKey);
+      if (direct.activeCount > 0) {
+        direct.pendingDestroy = true;
+      } else {
+        await this.destroyEntry(direct);
+      }
       return;
     }
-    await this.destroyEntry(entry);
+    // Also evict any splash/nosplash variants matching a raw pdfPath
+    for (const [key, entry] of Array.from(this.sessions.entries())) {
+      if (entry.pdfPath === pdfPathOrKey) {
+        this.sessions.delete(key);
+        if (entry.activeCount > 0) {
+          entry.pendingDestroy = true;
+        } else {
+          await this.destroyEntry(entry);
+        }
+      }
+    }
   }
 
   private async evictOldestIfNeeded(): Promise<void> {
@@ -423,7 +438,9 @@ class PdfSessionPool {
   }
 
   public async acquire(pdfPath: string): Promise<PdfSessionEntry> {
-    const existing = this.sessions.get(pdfPath);
+    const splashEnabled = isSplashDetectEnabled();
+    const sessionKey = `${pdfPath}::${splashEnabled ? 1 : 0}`;
+    const existing = this.sessions.get(sessionKey);
     if (existing) {
       if (existing.reopenPromise) {
         return existing.reopenPromise;
@@ -433,7 +450,7 @@ class PdfSessionPool {
       return existing;
     }
 
-    const inflight = this.pending.get(pdfPath);
+    const inflight = this.pending.get(sessionKey);
     if (inflight) {
       return inflight;
     }
@@ -462,19 +479,26 @@ class PdfSessionPool {
       try {
         pdfDoc = await loadingTask.promise;
       } catch (firstDocErr: any) {
-        if (firstDocErr?.name === 'PasswordException') {
-          throw firstDocErr;
-        }
         try {
           await loadingTask?.destroy?.();
         } catch {}
+        if (firstDocErr?.name === 'PasswordException') {
+          throw firstDocErr;
+        }
         disableFontFace = true;
         const retryBytes = bytes.byteLength > 0 ? bytes : (await readPdfBytes(pdfPath)).bytes;
         if (!retryBytes || retryBytes.byteLength === 0) {
           throw firstDocErr;
         }
         loadingTask = pdfjs.getDocument(buildDocOptions(retryBytes, true, true));
-        pdfDoc = await loadingTask.promise;
+        try {
+          pdfDoc = await loadingTask.promise;
+        } catch (secondDocErr) {
+          try {
+            await loadingTask?.destroy?.();
+          } catch {}
+          throw secondDocErr;
+        }
       }
       if (!pdfDoc || pdfDoc.numPages < 1) {
         try {
@@ -493,7 +517,7 @@ class PdfSessionPool {
       }
 
       let pageOffset = 0;
-      if (pdfDoc.numPages > 1 && isSplashDetectEnabled()) {
+      if (pdfDoc.numPages > 1 && splashEnabled) {
         try {
           const page1 = await pdfDoc.getPage(1);
           if (await detectSplashPage(page1)) {
@@ -525,6 +549,8 @@ class PdfSessionPool {
 
       const entry: PdfSessionEntry = {
         pdfPath,
+        sessionKey,
+        splashEnabled,
         pdfjs,
         pdfDoc,
         loadingTask,
@@ -534,16 +560,16 @@ class PdfSessionPool {
         disableFontFace,
         activeCount: 0
       };
-      this.sessions.set(pdfPath, entry);
+      this.sessions.set(sessionKey, entry);
       this.scheduleEviction(entry);
       return entry;
     })();
 
-    this.pending.set(pdfPath, openPromise);
+    this.pending.set(sessionKey, openPromise);
     try {
       return await openPromise;
     } finally {
-      this.pending.delete(pdfPath);
+      this.pending.delete(sessionKey);
     }
   }
 
@@ -570,7 +596,7 @@ class PdfSessionPool {
         const loadingTask = entry.pdfjs.getDocument(buildDocOptions(bytes, true, true));
         const pdfDoc = await loadingTask.promise;
 
-        if (gen !== this.clearGeneration || this.sessions.get(entry.pdfPath) !== entry) {
+        if (gen !== this.clearGeneration || this.sessions.get(entry.sessionKey) !== entry) {
           try {
             await pdfDoc?.destroy?.();
             await loadingTask?.destroy?.();
@@ -596,8 +622,13 @@ class PdfSessionPool {
         }
         return entry;
       } catch (err) {
-        if (this.sessions.get(entry.pdfPath) === entry) {
-          this.sessions.delete(entry.pdfPath);
+        if (this.sessions.get(entry.sessionKey) === entry) {
+          this.sessions.delete(entry.sessionKey);
+        }
+        if (entry.activeCount > 0) {
+          entry.pendingDestroy = true;
+        } else {
+          void this.destroyEntry(entry);
         }
         throw err;
       }

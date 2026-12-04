@@ -51,7 +51,9 @@ export class SelectionModel {
   public collapseSelection(items: PaperCardData[]): boolean {
     if (this.selectedIds.size <= 1) return false;
     const keepId =
-      this.focusedIndex >= 0 && items[this.focusedIndex]
+      this.focusedIndex >= 0 &&
+      items[this.focusedIndex] &&
+      this.selectedIds.has(items[this.focusedIndex].id)
         ? items[this.focusedIndex].id
         : Array.from(this.selectedIds)[0];
     this.selectedIds.clear();

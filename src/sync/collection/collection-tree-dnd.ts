@@ -81,11 +81,17 @@ export class CollectionTreeDnD {
             if (treeRow?.isTrash?.() || treeRow?.type === 'trash') {
               isTrashDrop = true;
             } else {
-              const candidate = treeRow?.ref || treeRow;
-              if (candidate && (typeof candidate.addItems === 'function' || typeof candidate.addItem === 'function')) {
-                targetCol = candidate;
-              } else if (candidate?.id && z?.Collections?.get) {
-                targetCol = z.Collections.get(Number(candidate.id));
+              const isCollectionRow =
+                typeof treeRow?.isCollection === 'function'
+                  ? treeRow.isCollection()
+                  : treeRow?.type == null || treeRow?.type === 'collection';
+              if (isCollectionRow) {
+                const candidate = treeRow?.ref || treeRow;
+                if (candidate && (typeof candidate.addItems === 'function' || typeof candidate.addItem === 'function')) {
+                  targetCol = candidate;
+                } else if (candidate?.id && z?.Collections?.get) {
+                  targetCol = z.Collections.get(Number(candidate.id));
+                }
               }
             }
           }

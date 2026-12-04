@@ -25,7 +25,7 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
   private pageMemoryCache = new Map<string, string>(); // Page > 1 `${cacheKey}_p${n}` -> objectURL
   private pageLruKeys: string[] = [];
   private maxPageMemoryEntries = 40;
-  private pendingRenders = new Map<string, Promise<string>>();
+  private pendingRenders = new Map<string, { promise: Promise<string>; signal?: AbortSignal }>();
   private pendingPageRenders = new Map<string, Promise<PdfPageRenderResult>>();
   private pageCountMap = new Map<string, { totalPages: number; pageOffset: number }>();
   private refreshGen = new Map<string, number>();
@@ -402,12 +402,17 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
       return cached;
     }
 
-    // 2. Check deduplication for pending renders
-    if (this.pendingRenders.has(cacheKey)) {
-      return this.pendingRenders.get(cacheKey)!;
+    // 2. Check deduplication for pending renders (never reuse an already-aborted or differently-abortable render)
+    const signal = options?.signal;
+    const existingPending = this.pendingRenders.get(cacheKey);
+    if (
+      existingPending &&
+      !existingPending.signal?.aborted &&
+      (existingPending.signal === signal || !existingPending.signal)
+    ) {
+      return existingPending.promise;
     }
 
-    const signal = options?.signal;
     const gen = this.refreshGen.get(cacheKey) || 0;
     const renderPromise = this.enqueue(async () => {
       if (signal?.aborted) {
@@ -476,12 +481,12 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
       }
       return url;
     }, options).finally(() => {
-      if (this.pendingRenders.get(cacheKey) === renderPromise) {
+      if (this.pendingRenders.get(cacheKey)?.promise === renderPromise) {
         this.pendingRenders.delete(cacheKey);
       }
     });
 
-    this.pendingRenders.set(cacheKey, renderPromise);
+    this.pendingRenders.set(cacheKey, { promise: renderPromise, signal });
     return renderPromise;
   }
 
@@ -522,32 +527,37 @@ export class ThumbnailCacheManager implements IThumbnailCacheManager {
       return inflight;
     }
 
-    const renderPromise = this.enqueue(async () => {
-      try {
-        const { pdfPath, isPdf } = await this.resolvePdfPathFromAttachment(attachment);
-        const card = this.buildFallbackCardData(item, cardData);
-        if (!pdfPath || !isPdf) {
-          const fallbackUrl = await this.getThumbnail(item, attachment, cardData);
-          return { url: fallbackUrl, totalPages: 0, actualPageNumber: 1 };
-        }
+    const { pdfPath, isPdf } = await this.resolvePdfPathFromAttachment(attachment);
+    if (!pdfPath || !isPdf) {
+      const fallbackUrl = await this.getThumbnail(item, attachment, cardData);
+      return { url: fallbackUrl, totalPages: 0, actualPageNumber: 1 };
+    }
 
-        const res = await renderPdfPage(pdfPath, logicalPage, { cardData: card });
-        const url = URL.createObjectURL(res.blob);
-        // Never persist page > 1 to disk; keep only in dedicated LRU memory cache
+    const gen = this.refreshGen.get(cacheKey) || 0;
+    const renderPromise = this.enqueue(async () => {
+      const card = this.buildFallbackCardData(item, cardData);
+      const res = await renderPdfPage(pdfPath, logicalPage, { cardData: card });
+      const url = URL.createObjectURL(res.blob);
+      const isFallback = Boolean((res.blob as any)?.__isFallbackCover) || res.totalPages <= 0;
+      const isStale = (this.refreshGen.get(cacheKey) || 0) !== gen;
+      // Never persist page > 1 to disk; skip caching transient error fallbacks or stale refreshed renders
+      if (!isFallback && !isStale) {
         this.recordPageLruAccess(pageCacheKey, url);
-        if (res.totalPages > 0) {
-          const clampedLogical = Math.min(res.totalPages, Math.max(1, Math.floor(logicalPage || 1)));
-          const existingOffset =
-            this.pageCountMap.get(cacheKey)?.pageOffset ??
-            Math.max(0, res.actualPageNumber - clampedLogical);
-          this.pageCountMap.set(cacheKey, { totalPages: res.totalPages, pageOffset: existingOffset });
-        }
-        return {
-          url,
-          totalPages: res.totalPages,
-          actualPageNumber: res.actualPageNumber
-        };
-      } finally {
+        const clampedLogical = Math.min(res.totalPages, Math.max(1, Math.floor(logicalPage || 1)));
+        const existingOffset =
+          this.pageCountMap.get(cacheKey)?.pageOffset ??
+          Math.max(0, res.actualPageNumber - clampedLogical);
+        this.pageCountMap.set(cacheKey, { totalPages: res.totalPages, pageOffset: existingOffset });
+      } else {
+        this.recordFallbackUrl(url);
+      }
+      return {
+        url,
+        totalPages: res.totalPages,
+        actualPageNumber: res.actualPageNumber
+      };
+    }).finally(() => {
+      if (this.pendingPageRenders.get(pageCacheKey) === renderPromise) {
         this.pendingPageRenders.delete(pageCacheKey);
       }
     });

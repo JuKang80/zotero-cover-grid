@@ -107,6 +107,8 @@ export function attachMenuDismissListeners(options: DismissListenersOptions): ()
 
   const handleKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      e.preventDefault?.();
+      e.stopPropagation?.();
       onClose();
     }
   };

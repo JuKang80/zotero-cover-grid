@@ -295,10 +295,12 @@ export class TagColorSync {
       // Strategy 1: Native Zotero.Tags.getColorByPosition(libraryID, position - 1) (100% native parity)
       let targetTag: string | null = null;
       let targetColorHex: string | null = null;
+      let nativePositionChecked = false;
 
       if (typeof z.Tags.getColorByPosition === 'function') {
         try {
           const colorData = z.Tags.getColorByPosition(libId, position - 1);
+          nativePositionChecked = true;
           if (colorData && (colorData.name || colorData.tag)) {
             targetTag = colorData.name || colorData.tag;
             targetColorHex = colorData.color || null;
@@ -306,17 +308,17 @@ export class TagColorSync {
         } catch {}
       }
 
-      // Strategy 2: Normalized color tags fallback
-      if (!targetTag) {
+      // Strategy 2: Normalized color tags fallback (only when Strategy 1 is unavailable or threw)
+      if (!targetTag && !nativePositionChecked) {
         const isMapLike =
           rawColors && typeof rawColors.entries === 'function' && !Array.isArray(rawColors);
         const hasZeroIndex = colorList.some((c) => c.position === 0);
         let found: { tag: string; color: string; position: number } | undefined;
 
-        if (isMapLike || hasZeroIndex) {
-          found =
-            colorList.find((c) => c.position === position - 1) ||
-            (!hasZeroIndex ? colorList.find((c) => c.position === position) : undefined);
+        if (isMapLike) {
+          found = colorList.find((c) => c.position === position - 1);
+        } else if (hasZeroIndex) {
+          found = colorList.find((c) => c.position === position - 1);
         } else {
           found =
             colorList.find((c) => c.position === position) ||
@@ -345,9 +347,7 @@ export class TagColorSync {
             (t: any) => (typeof t === 'string' ? t : t?.tag) === targetTag
           );
         }
-        const hadColorOnCard = (card.colorTags || []).some(
-          (c) => c.tag === targetTag || (targetColorHex && c.color === targetColorHex)
-        );
+        const hadColorOnCard = (card.colorTags || []).some((c) => c.tag === targetTag);
         return hadTagInZotero || hadColorOnCard;
       });
 
@@ -357,9 +357,7 @@ export class TagColorSync {
 
         if (!card.colorTags) card.colorTags = [];
         if (isRemoving) {
-          card.colorTags = card.colorTags.filter(
-            (c) => c.tag !== targetTag && (!targetColorHex || c.color !== targetColorHex)
-          );
+          card.colorTags = card.colorTags.filter((c) => c.tag !== targetTag);
         } else {
           const hex = targetColorHex || '#ff0000';
           if (!card.colorTags.some((c) => c.tag === targetTag)) {

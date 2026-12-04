@@ -23,10 +23,10 @@ export function isMacEnvironment(doc?: any): boolean {
       (typeof navigator !== 'undefined' ? navigator.platform || navigator.userAgent : '')
     );
     if (/Mac|iPhone|iPod|iPad/i.test(platform)) return true;
-    if (typeof process !== 'undefined' && (process as any)?.platform === 'darwin') return true;
     if (/Win|Linux/i.test(platform)) return false;
+    if (typeof process !== 'undefined' && (process as any)?.platform === 'darwin') return true;
   } catch {}
-  return true;
+  return false;
 }
 
 /**
@@ -91,6 +91,9 @@ export function attachCardGestureHandlers(
   });
 
   cardEl.addEventListener('dblclick', (e) => {
+    if ((e.target as HTMLElement | null)?.closest?.('.card-badge, [data-stop-card-gesture="true"]')) {
+      return;
+    }
     handlers.onDoubleClick?.((cardEl as any).__cardData || card, e);
   });
 

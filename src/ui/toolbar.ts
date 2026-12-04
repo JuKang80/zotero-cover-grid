@@ -155,15 +155,21 @@ export function injectToolbarControls(win: any): ToolbarController | null {
   }
 
   let currentView: 'list' | 'grid' = 'list';
+  let viewInitialized = false;
 
   const setView = (mode: 'list' | 'grid') => {
+    const wasAlreadyInMode = viewInitialized && mode === currentView;
+    if (wasAlreadyInMode && mode === 'list') return;
+    viewInitialized = true;
     currentView = mode;
     const itemsTree = doc.getElementById('zotero-items-tree');
     let coverGrid = doc.getElementById('zotero-cover-grid');
 
     if (mode === 'grid') {
-      // Capture currently selected item IDs from native Zotero list view before hiding it
-      const listSelectedIds = extractNativeSelectedIds(win);
+      // Capture selection from native list view only when switching from list; preserve grid selection if already in grid
+      const listSelectedIds = wasAlreadyInMode
+        ? extractGridSelectedIds(win)
+        : extractNativeSelectedIds(win);
 
       btnList.classList.remove('active');
       btnList.setAttribute('aria-pressed', 'false');
@@ -235,7 +241,7 @@ export function injectToolbarControls(win: any): ToolbarController | null {
         itemsTree.style.display = '';
 
         // Synchronous 0ms instant paint and requestAnimationFrame reflow
-        syncGridToList({ win, itemsTree, selectedIds: gridSelectedIds });
+        syncGridToList({ win, itemsTree, selectedIds: gridSelectedIds, getCurrentView: () => currentView });
       }
     }
   };

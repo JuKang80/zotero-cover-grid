@@ -19,8 +19,8 @@ export interface StandaloneNoteData {
 export function stripHtmlToPlainText(rawHtml: string): string {
   if (!rawHtml) return '';
   const prepared = rawHtml
-    .replace(/<style[^>]*>.*?<\/style>/gi, '')
-    .replace(/<script[^>]*>.*?<\/script>/gi, '')
+    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<br\s*[\/]?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6]|blockquote|tr)>/gi, '\n');
   

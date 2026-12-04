@@ -96,7 +96,7 @@ function replaceSupSubAndStripTags(input: string): string {
   text = text.replace(/<sub[^>]*>(.*?)<\/sub>/gi, (_, content) => {
     return content.split('').map((char: string) => SUBSCRIPT_MAP[char] || char).join('');
   });
-  return text.replace(/<[^>]+>/g, '');
+  return text.replace(/<\/?[a-zA-Z][^>]*>/g, '');
 }
 
 /**
@@ -123,11 +123,11 @@ export function richTextToPlainText(html: string | null | undefined): string {
     if (HTML_ENTITY_MAP[lower]) return HTML_ENTITY_MAP[lower];
     if (lower.startsWith('&#x')) {
       const code = parseInt(lower.slice(3, -1), 16);
-      return !isNaN(code) ? String.fromCharCode(code) : entity;
+      return !isNaN(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
     }
     if (lower.startsWith('&#')) {
       const code = parseInt(lower.slice(2, -1), 10);
-      return !isNaN(code) ? String.fromCharCode(code) : entity;
+      return !isNaN(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
     }
     return entity;
   });

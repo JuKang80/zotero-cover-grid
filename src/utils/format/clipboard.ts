@@ -18,8 +18,16 @@ export async function copyTextToClipboard(text: string, win?: any): Promise<bool
 
   // 2. Try Gecko XPCOM clipboard helper
   try {
-    const Cc = (globalThis as any).Components?.classes;
-    const Ci = (globalThis as any).Components?.interfaces;
+    const Cc =
+      targetWin?.Cc ||
+      targetWin?.Components?.classes ||
+      (globalThis as any).Cc ||
+      (globalThis as any).Components?.classes;
+    const Ci =
+      targetWin?.Ci ||
+      targetWin?.Components?.interfaces ||
+      (globalThis as any).Ci ||
+      (globalThis as any).Components?.interfaces;
     if (Cc && Ci) {
       const helper = Cc['@mozilla.org/widget/clipboardhelper;1'].getService(Ci.nsIClipboardHelper);
       helper.copyString(text);
@@ -27,19 +35,27 @@ export async function copyTextToClipboard(text: string, win?: any): Promise<bool
     }
   } catch {}
 
-  // 3. Fallback: textarea execCommand
+  // 3. Fallback: textarea execCommand (XUL/XHTML-safe)
   try {
     const doc = targetWin?.document || (typeof document !== 'undefined' ? document : null);
-    if (doc) {
-      const textarea = doc.createElement('textarea');
+    const mountTarget = doc?.body || doc?.documentElement;
+    if (doc && mountTarget) {
+      const textarea = (
+        typeof doc.createElementNS === 'function'
+          ? doc.createElementNS('http://www.w3.org/1999/xhtml', 'textarea')
+          : doc.createElement('textarea')
+      ) as HTMLTextAreaElement;
       textarea.value = text;
       textarea.style.position = 'fixed';
       textarea.style.opacity = '0';
-      doc.body.appendChild(textarea);
-      textarea.select();
-      doc.execCommand('copy');
-      textarea.remove();
-      return true;
+      mountTarget.appendChild(textarea);
+      try {
+        textarea.select();
+        const copied = doc.execCommand('copy');
+        return Boolean(copied);
+      } finally {
+        textarea.remove();
+      }
     }
   } catch {}
 

@@ -39,6 +39,8 @@ export interface SyncToGridOptions {
   getCurrentView?: () => 'list' | 'grid';
 }
 
+let listToGridSyncSeq = 0;
+
 /**
  * Synchronizes selected items from native list view into the Cover Grid scroller,
  * triggering scroll-into-view both immediately and after async reload settles.
@@ -46,6 +48,7 @@ export interface SyncToGridOptions {
 export function syncListToGrid(options: SyncToGridOptions): number[] {
   const { win, getCurrentView } = options;
   const listSelectedIds = options.selectedIds ?? extractNativeSelectedIds(win);
+  const seq = ++listToGridSyncSeq;
 
   const scroller = win.__zoteroCoverGridInstance?.scroller;
   const controller = win.__zoteroCoverGridInstance?.controller;
@@ -53,17 +56,22 @@ export function syncListToGrid(options: SyncToGridOptions): number[] {
   if (scroller?.setSelectedIds) {
     scroller.setSelectedIds(listSelectedIds, { scrollIntoView: listSelectedIds.length > 0 });
   }
+  const initialSelectedKey = listSelectedIds.join(',');
 
   // Trigger collection reload!
   if (controller?.reloadCurrentCollection) {
     const res = controller.reloadCurrentCollection();
     if (res && typeof res.then === 'function') {
       res.then(() => {
+        if (seq !== listToGridSyncSeq) return;
         const isGrid = getCurrentView ? getCurrentView() === 'grid' : true;
-        if (isGrid && listSelectedIds.length > 0 && scroller?.setSelectedIds) {
-          scroller.setSelectedIds(listSelectedIds, { scrollIntoView: true });
-          void controller.handleSelectionChange?.(scroller.getSelectedItems?.() || []);
+        if (!isGrid || listSelectedIds.length === 0 || !scroller?.setSelectedIds) return;
+        const currentSelected = scroller.getSelectedIds?.() || [];
+        if (currentSelected.length > 0 && currentSelected.join(',') !== initialSelectedKey) {
+          return;
         }
+        scroller.setSelectedIds(listSelectedIds, { scrollIntoView: true });
+        void controller.handleSelectionChange?.(scroller.getSelectedItems?.() || []);
       }).catch(() => {});
     }
   }
@@ -75,6 +83,7 @@ export interface SyncToListOptions {
   win: any;
   itemsTree: any;
   selectedIds?: number[];
+  getCurrentView?: () => 'list' | 'grid';
 }
 
 /**
@@ -82,8 +91,9 @@ export interface SyncToListOptions {
  * with synchronous reflow (0ms) and requestAnimationFrame follow-up.
  */
 export function syncGridToList(options: SyncToListOptions): void {
-  const { win, itemsTree } = options;
+  const { win, itemsTree, getCurrentView } = options;
   if (!itemsTree) return;
+  listToGridSyncSeq++;
 
   const gridSelectedIds = options.selectedIds ?? extractGridSelectedIds(win);
 
@@ -149,9 +159,12 @@ export function syncGridToList(options: SyncToListOptions): void {
   // 1. Synchronous 0ms instant paint (No database I/O, renders from memory in < 1ms)
   instantPaintTree();
 
-  // 2. Next animation frame (Guarantees Gecko layout pass after pane dimension change)
+  // 2. Next animation frame (Guarantees Gecko layout pass after pane dimension change, skipped if switched back to grid)
   const raf = win?.requestAnimationFrame || (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
   if (raf) {
-    raf(instantPaintTree);
+    raf(() => {
+      if (getCurrentView && getCurrentView() !== 'list') return;
+      instantPaintTree();
+    });
   }
 }

@@ -31,7 +31,11 @@ export async function generateTypographyFallbackCover(
     if (card.year) {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
       ctx.beginPath();
-      ctx.roundRect?.(40, 40, 70, 28, 4) || ctx.rect(40, 40, 70, 28);
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(40, 40, 70, 28, 4);
+      } else {
+        ctx.rect(40, 40, 70, 28);
+      }
       ctx.fill();
 
       ctx.fillStyle = '#38bdf8';

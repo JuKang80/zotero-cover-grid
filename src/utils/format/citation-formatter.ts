@@ -93,6 +93,8 @@ export function formatFullApa7Bibliography(card: PaperCardData, rawItem?: any): 
   const yearPart = card.year ? `(${card.year}).` : '(n.d.).';
   const cleanTitle = richTextToPlainText(card.title || 'Untitled');
   const titlePart = cleanTitle ? (cleanTitle.endsWith('.') ? cleanTitle : `${cleanTitle}.`) : 'Untitled.';
+  const isAuthorlessTitleFallback =
+    cleanTitle.length > 0 && authorPart.trim().toLowerCase() === cleanTitle.trim().toLowerCase();
 
   let publication = '';
   let volume = '';
@@ -126,6 +128,8 @@ export function formatFullApa7Bibliography(card: PaperCardData, rawItem?: any): 
     doiPart = doi.startsWith('http') ? doi : `https://doi.org/${doi}`;
   }
 
-  const parts = [authorPart, yearPart, titlePart, journalPart, doiPart].filter(Boolean);
+  const parts = isAuthorlessTitleFallback
+    ? [titlePart, yearPart, journalPart, doiPart].filter(Boolean)
+    : [authorPart, yearPart, titlePart, journalPart, doiPart].filter(Boolean);
   return parts.join(' ');
 }

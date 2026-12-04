@@ -16,7 +16,7 @@
         {
           "version": "0.4.9",
           "update_link": "https://github.com/JuKang80/zotero-cover-grid/releases/download/v0.4.9/zotero-cover-grid.xpi",
-          "update_hash": "sha256:cae3b974a92a2f7133a1afbe3592854b33d259083000a36cb340b6790adf7f23",
+          "update_hash": "sha256:7f46ef63aa5dae8ded14c14fae1d6684e3b638f957158a0ace5a82346ae12dbf",
           "applications": {
             "zotero": {
               "strict_min_version": "6.999",

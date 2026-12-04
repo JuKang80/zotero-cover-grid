@@ -648,19 +648,34 @@ export class WindowCoverGridController {
   public async regenerateCover(card: PaperCardData): Promise<void> {
     try {
       const resolved = await this.resolvePdfAttachment(card);
+      if (this.activePreviewItemId === card.id) {
+        this.activePreviewPage = 1;
+      }
       if (resolved && resolved.attachment && resolved.isPdf) {
         const url = await thumbnailCacheManager.refreshThumbnail(resolved.zItem, resolved.attachment, card);
         card.coverThumbnailUrl = url;
         const cardEl = this.scroller?.getCardElement(card.id);
         if (cardEl) {
           updatePaperCardThumbnail(cardEl, url);
+          if (this.activePreviewItemId === card.id) {
+            updatePaperCardPagePill(cardEl, {
+              visible: true,
+              currentPage: 1,
+              totalPages: this.activePreviewTotalPages
+            });
+          }
         }
         return;
       }
       await thumbnailCacheManager.deleteThumbnail(card.key, '');
-      const ctrl = this.abortController;
-      if (ctrl) {
-        await this.loadThumbnailForCard(card, ctrl.signal);
+      card.coverThumbnailUrl = undefined;
+      card.hasPdf = false;
+      const cardEl = this.scroller?.getCardElement(card.id);
+      if (cardEl) {
+        updatePaperCardThumbnail(cardEl, '');
+        if (this.activePreviewItemId === card.id) {
+          updatePaperCardPagePill(cardEl, { visible: false, currentPage: 1, totalPages: 0 });
+        }
       }
     } catch {
       // Ignore

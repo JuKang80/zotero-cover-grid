@@ -6,6 +6,7 @@ const isProd = process.argv.includes('--prod');
 const isWatch = process.argv.includes('--watch');
 const outDir = 'build/addon';
 
+fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 if (fs.existsSync('addon')) {
   fs.cpSync('addon', outDir, { recursive: true });

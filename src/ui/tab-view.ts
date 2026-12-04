@@ -1,7 +1,7 @@
 import gridCss from '../styles/grid.css';
 import { VirtualGridScroller } from './virtual-scroller';
 import { WindowCoverGridController } from '../sync/window-controller';
-import { selectItemInZotero, openItemInZotero } from './item-actions';
+import { selectItemInZotero, selectItemsInZotero, openItemInZotero, deleteItemsInZotero } from './item-actions';
 import { showPaperCardContextMenu } from './context-menu';
 import { formatFullApa7Bibliography, copyTextToClipboard } from '../utils/apa-formatter';
 import { renderRichText } from '../utils/rich-text';
@@ -302,7 +302,11 @@ export function openCoverGridTab(win: any) {
     viewport,
     onSelect: (selectedItems) => {
       if (selectedItems.length > 0) {
-        selectItemInZotero(win, selectedItems[0].id);
+        if (selectedItems.length > 1) {
+          selectItemsInZotero(win, selectedItems.map((it) => it.id));
+        } else {
+          selectItemInZotero(win, selectedItems[0].id);
+        }
         renderInspector(selectedItems[0]);
       } else {
         renderInspector(null);
@@ -311,10 +315,12 @@ export function openCoverGridTab(win: any) {
     onOpenPdf: async (item) => {
       await openItemInZotero(win, item.id);
     },
-    onDeleteItem: () => {
-      const zp = win.ZoteroPane || (typeof ZoteroPane !== 'undefined' ? ZoteroPane : null);
-      if (zp?.deleteSelectedItems) {
-        zp.deleteSelectedItems();
+    onDeleteItem: (items, forceTrash) => {
+      const targetIds = Array.isArray(items) && items.length > 0
+        ? items.map((it) => it.id)
+        : scroller.getSelectedIds();
+      if (targetIds.length > 0) {
+        void deleteItemsInZotero(win, targetIds, Boolean(forceTrash));
       }
     },
     onStatusChange: (item, nextStatus) => {
@@ -378,14 +384,10 @@ export function openCoverGridTab(win: any) {
             }
           },
           onDelete: async (card) => {
-            const zp = win.ZoteroPane || (typeof ZoteroPane !== 'undefined' ? ZoteroPane : null);
             const targetIds = scroller.getSelectedIds().includes(card.id)
               ? scroller.getSelectedIds()
               : [card.id];
-            if (zp?.deleteSelectedItems) {
-              zp.deleteSelectedItems();
-            }
-            controller.removeItems(targetIds);
+            await deleteItemsInZotero(win, targetIds, true);
           }
         }
       });
