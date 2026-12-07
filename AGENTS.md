@@ -1,8 +1,5 @@
 # AGENTS.md
 
-## Active Project Roadmap
-- **Roadmap First**: Project status and backlog live in `ROADMAP.md`. Read it before starting or resuming backlog items.
-
 ## Verification Commands (`verify` Primary Source)
 - **Fast Checks**: `npm run type-check` (TypeScript strict check) and targeted `npx vitest run <test-file>`.
 - **Full Gate**: `npm run type-check`, `npm test` (Vitest + happy-dom), and `npm run package` (when `src/` or `addon/` changes; mirrors `.github/workflows/release.yml`).
