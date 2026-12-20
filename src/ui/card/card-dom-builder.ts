@@ -122,7 +122,7 @@ export function renderColorDots(container: HTMLElement, colorTags: Array<{ tag: 
 /**
  * Builds the complete DOM tree for a Paper Card:
  * - Cover wrapper (typographic book cover fallback + PDF thumbnail image)
- * - 2-line fixed height title
+ * - 3-line fixed height title (full title exposed via hover tooltip)
  * - Author & Citation line
  * - Reading status badge & colored tag dots
  */
@@ -226,10 +226,11 @@ export function buildPaperCardDOM(
   coverWrapper.appendChild(imgEl);
   cardEl.appendChild(coverWrapper);
 
-  // 1. Uniform 2-Line Fixed Height Paper Title (with rich text formatting support)
+  // 1. Uniform 3-Line Fixed Height Paper Title (with rich text formatting support)
   const titleEl = targetDoc.createElementNS(HTML_NS, 'div');
   titleEl.className = 'card-title';
   renderRichText(titleEl, card.title);
+  // Full plain-text title is always available on hover, even when CSS clamps the visible lines.
   titleEl.title = plainTitle;
   cardEl.appendChild(titleEl);
 

@@ -303,7 +303,7 @@ zotero-cover-grid[hidden]:not([hidden="false"]),
   -webkit-box-orient: vertical !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
-  word-break: keep-all !important;
+  word-break: break-word !important;
   overflow-wrap: anywhere !important;
   z-index: 2 !important;
 }
@@ -475,19 +475,19 @@ zotero-cover-grid[hidden]:not([hidden="false"]),
   filter: brightness(0.9) contrast(1.05) !important;
 }
 
-/* 1. 균일한 2줄 고정 높이 논문 제목 (어떤 논문이든 100% 일치) */
+/* 1. 최대 3줄 자동 줄바꿈 논문 제목 (행 내 카드 높이 정렬 유지, 전체 제목은 툴팁 제공) */
 .paper-card .card-title {
-  font-size: 12px !important;
+  font-size: clamp(11px, calc(var(--card-width, 180px) * 0.066), 14px) !important;
   font-weight: 600 !important;
   letter-spacing: -0.01em !important;
   line-height: 1.35 !important;
-  height: 2.7em !important;
+  height: 4.05em !important;
   display: -webkit-box !important;
-  -webkit-line-clamp: 2 !important;
+  -webkit-line-clamp: 3 !important;
   -webkit-box-orient: vertical !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
-  word-break: keep-all !important;
+  word-break: break-word !important;
   overflow-wrap: anywhere !important;
   color: var(--text-color, #1d1d1f) !important;
   margin-top: 6px !important;
